@@ -1,0 +1,1541 @@
+require('dotenv').config();
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const cookieSession = require('cookie-session');
+const bcrypt = require('bcryptjs');
+const multer = require('multer');
+
+const { db, initDb } = require('./lib/db');
+const { uploadFile, createFolder, renameFolder, moveFile, moveFolder, deleteFile, downloadFile, downloadFileBuffer } = require('./lib/drive');
+const { PERMISSIONS, isOwner, hasPermission, hasClientAccess, can, getAdminProfile } = require('./lib/access');
+const { getAuthUrl, getTokens } = require('./lib/google-oauth');
+const U = require('./lib/util');
+
+const CONFIG_PATH = path.join(__dirname, 'config.json');
+const CONFIG = fs.existsSync(CONFIG_PATH) ? JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) : {};
+const PORT = parseInt(process.env.PORT || CONFIG.server?.port || 3000, 10);
+
+// Mime types safe to render inline in the browser for previewing. Deliberately
+// excludes anything that can carry active content (svg, html, xml, ...) so a
+// malicious upload can never execute in the app's own origin.
+const PREVIEWABLE_MIMES = new Set([
+  'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'application/pdf',
+]);
+const IS_PROD = process.env.NODE_ENV === 'production';
+const SESSION_SECRET = process.env.SESSION_SECRET || '2p184p5y0q2e3h0l3w52200a462n3b1n474j0g2j';
+
+const MAX_FILE_MB = 25;
+const MAX_FILES_PER_REQ = 12;
+const ALLOW_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg', 'xlsx', 'xls', 'docx', 'doc', 'csv', 'txt', 'zip']);
+
+/* ----------------------------- admin bootstrap ---------------------------- */
+async function bootstrapAdmin() {
+  try {
+    const row = await db.get("SELECT id FROM users WHERE role='admin' LIMIT 1");
+    if (row) return;
+
+    const a = CONFIG.admin || {};
+    const email = String(a.email || 'aisha123@gmail.com').trim().toLowerCase();
+    const phone = U.normalizePhone(a.phone || '01016655997');
+    const pw = String(a.password || phone);
+
+    await db.run(
+      `INSERT INTO users (role, name, name_ar, email, phone, password_hash, must_change, active, is_owner)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, 1, 1)`,
+      ['admin', a.name || 'Consulting Office', a.name_ar || 'المكتب الاستشاري', email, phone, bcrypt.hashSync(pw, 10)]
+    );
+    console.log(`[boot] Admin account created → login: ${email} | password: ${pw}`);
+  } catch (err) {
+    console.error('[boot] Error bootstrapping admin account:', err.message);
+  }
+}
+
+/* --------------------------------- upload middleware -------------------------------- */
+// Buffered on disk, not in RAM: 12 x 25 MB in memory can exhaust a small instance.
+const upload = multer({
+  storage: multer.diskStorage({ destination: os.tmpdir() }),
+  limits: { fileSize: MAX_FILE_MB * 1024 * 1024, files: MAX_FILES_PER_REQ },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(U.latinFix(file.originalname)).toLowerCase().slice(1);
+    if (ALLOW_EXT.has(ext)) return cb(null, true);
+    const err = new Error('bad_type');
+    err.uploadFail = true;
+    cb(err);
+  },
+});
+
+function removeTempUploads(req) {
+  const files = req.file ? [req.file] : (req.files || []);
+  for (const f of files) if (f.path) fs.unlink(f.path, () => {});
+}
+
+function withUpload(req, res, next) {
+  res.once('close', () => removeTempUploads(req));
+  upload.array('files', MAX_FILES_PER_REQ)(req, res, (err) => {
+    if (err) {
+      if (err.message === 'bad_type') return res.status(400).json({ error: 'file_type_not_allowed' });
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'file_too_large', limit_mb: MAX_FILE_MB });
+      if (err.code === 'LIMIT_UNEXPECTED_FILE') return res.status(400).json({ error: 'too_many_files', max: MAX_FILES_PER_REQ });
+      return res.status(400).json({ error: 'upload_failed' });
+    }
+    next();
+  });
+}
+
+function withUploadSingle(req, res, next) {
+  res.once('close', () => removeTempUploads(req));
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      if (err.message === 'bad_type') return res.status(400).json({ error: 'file_type_not_allowed' });
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'file_too_large', limit_mb: MAX_FILE_MB });
+      return res.status(400).json({ error: 'upload_failed' });
+    }
+    next();
+  });
+}
+
+async function saveFiles({ client_id, sender_id, inbox, folder, note, files, driveParentId, folderId }) {
+  const rows = [];
+  for (const f of files) {
+    const name = U.sanitizeFilename(U.latinFix(f.originalname));
+    const uploaded = await uploadFile(f, driveParentId);
+    const result = await db.run(
+      `INSERT INTO files (client_id, sender_id, inbox, name, stored, size, mime, folder, folder_id, note, is_read)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0) RETURNING id`,
+      [client_id, sender_id, inbox ? 1 : 0, name, uploaded.stored, f.size || 0, f.mimetype || '', folder || '', folderId || null, note || '']
+    );
+    const newId = result.rows && result.rows[0] ? result.rows[0].id : result.lastID;
+    rows.push({ id: newId, name, size: f.size, folder: folder || '', mime: f.mimetype || '' });
+  }
+  return rows;
+}
+
+async function deleteFileRow(id) {
+  const f = await db.get(`SELECT * FROM files WHERE id=$1`, [id]);
+  if (!f) return false;
+  await db.run(`DELETE FROM files WHERE id=$1`, [id]);
+  await deleteFile(f.stored);
+  return true;
+}
+
+async function ensureFolderPath(clientId, parentId, folderPath) {
+  let currentParentId = parentId || null;
+  let driveParentId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+  if (currentParentId) {
+    const p = await db.get(`SELECT drive_id FROM folders WHERE id=$1 AND client_id=$2`, [currentParentId, clientId]);
+    if (!p) throw Object.assign(new Error('invalid_parent'), { code: 'invalid_parent' });
+    driveParentId = p.drive_id;
+  }
+  const parts = String(folderPath || '').split(/[\/]+/).map(x => U.sanitizeName(x, 120)).filter(Boolean);
+  for (const name of parts) {
+    let row = await db.get(`SELECT id,drive_id FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 LIMIT 1`, [clientId, currentParentId, name]);
+    if (!row) {
+      const drive = await createFolder(name, driveParentId);
+      try {
+        const r = await db.run(`INSERT INTO folders(client_id,parent_id,name,sort_order,drive_id) VALUES($1,$2,$3,(SELECT COALESCE(MAX(sort_order),0)+1 FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2),$4) RETURNING id,drive_id`, [clientId, currentParentId, name, drive.id]);
+        row = r.rows[0];
+      } catch (e) {
+        try { await deleteFile(drive.id); } catch (_) {}
+        if (e.code !== '23505') throw e;
+        row = await db.get(`SELECT id,drive_id FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 LIMIT 1`, [clientId, currentParentId, name]);
+      }
+    }
+    currentParentId = row.id;
+    driveParentId = row.drive_id;
+  }
+  return { folderId: currentParentId, driveId: driveParentId };
+}
+
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function zipDosTime(date = new Date()) {
+  const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const day = (date.getDate() & 31) | ((date.getMonth() + 1) << 5) | (date.getFullYear() - 1980 << 9);
+  return { time, day };
+}
+
+async function getFolderZipEntries(folderId, clientId) {
+  const folders=await db.all(`WITH RECURSIVE tree AS (SELECT id,parent_id,name FROM folders WHERE id=$1 AND client_id=$2 UNION ALL SELECT f.id,f.parent_id,f.name FROM folders f JOIN tree t ON f.parent_id=t.id WHERE f.client_id=$2) SELECT id,parent_id,name FROM tree`,[folderId,clientId]);
+  if(!folders.length)return null;
+  const names=new Map(folders.map(f=>[f.id,f.name])); const parents=new Map(folders.map(f=>[f.id,f.parent_id]));
+  const root=folders.find(f=>f.id===folderId); const rel=(fid)=>{const a=[];let cur=fid;while(cur&&cur!==folderId){a.unshift(names.get(cur));cur=parents.get(cur);}return a.length?a.join('/')+'/':'';};
+  const rows=await db.all(`WITH RECURSIVE tree AS (SELECT id FROM folders WHERE id=$1 AND client_id=$2 UNION ALL SELECT f.id FROM folders f JOIN tree t ON f.parent_id=t.id WHERE f.client_id=$2) SELECT fi.id,fi.name,fi.stored,fi.created_at,fi.folder_id FROM files fi JOIN tree t ON t.id=fi.folder_id WHERE fi.client_id=$2 ORDER BY fi.created_at,fi.id`,[folderId,clientId]);
+  const folderEntries=folders.filter(f=>f.id!==folderId).map(f=>({directory:true,name:f.name,path:rel(f.id)})).filter(x=>x.path);
+  return { root, entries: [...folderEntries, ...rows.map(f=>({...f,path:rel(f.folder_id)+f.name}))] };
+}
+
+async function sendZip(res, entries, archiveName) {
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(archiveName || 'folder')}.zip"`);
+  const central = [];
+  let offset = 0;
+  const write = (b) => { res.write(b); offset += b.length; };
+  for (const entry of entries) {
+    const data = entry.directory ? Buffer.alloc(0) : await downloadFileBuffer(entry.stored);
+    const compressed = entry.directory ? Buffer.alloc(0) : require('zlib').deflateRawSync(data, { level: 6 });
+    const crc = crc32(data);
+    const name = Buffer.from(String(entry.path || entry.name || 'file'), 'utf8');
+    const { time, day } = zipDosTime(entry.created_at ? new Date(entry.created_at) : new Date());
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(entry.directory ? 0 : 8, 8); local.writeUInt16LE(time, 10); local.writeUInt16LE(day, 12);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(compressed.length, 18); local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28); name.copy(local, 30);
+    write(local); write(compressed);
+    const c = Buffer.alloc(46 + name.length);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8);
+    c.writeUInt16LE(entry.directory ? 0 : 8, 10); c.writeUInt16LE(time, 12); c.writeUInt16LE(day, 14); c.writeUInt32LE(crc, 16);
+    c.writeUInt32LE(compressed.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(name.length, 28); c.writeUInt16LE(0, 30);
+    c.writeUInt16LE(0, 32); c.writeUInt16LE(0, 34); c.writeUInt32LE(0, 36); c.writeUInt32LE(offset - compressed.length - local.length, 42); name.copy(c, 46);
+    central.push(c);
+  }
+  const centralOffset = offset;
+  for (const c of central) write(c);
+  const centralSize = offset - centralOffset;
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(0, 4); end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(centralOffset, 16); end.writeUInt16LE(0, 20);
+  write(end); res.end();
+}
+
+/* --------------------------------- app setup -------------------------------- */
+const app = express();
+
+// Express 4 does not pass a rejected async handler to the error middleware; left
+// unhandled, the rejection terminates the process. Forward it to next() instead.
+function forwardAsyncErrors(fn) {
+  if (typeof fn !== 'function' || fn.length === 4 || fn.handle) return fn;
+  return function (req, res, next) {
+    const out = fn.call(this, req, res, next);
+    if (out && typeof out.catch === 'function') out.catch(next);
+    return out;
+  };
+}
+for (const method of ['use', 'get', 'post', 'put', 'delete']) {
+  const original = app[method].bind(app);
+  app[method] = (...args) => original(...args.map(forwardAsyncErrors));
+}
+
+// Reject malformed numeric route IDs before they reach PostgreSQL.
+// This prevents values such as /api/admin/folders/undefined from becoming NaN
+// and crashing the Express 4 process with a PostgreSQL integer error.
+app.param('id', (req, res, next, value) => {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'invalid_id' });
+  }
+  next();
+});
+
+app.param('clientId', (req, res, next, value) => {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'invalid_client_id' });
+  }
+  next();
+});
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use(
+  cookieSession({
+    name: 'session',
+    keys: [SESSION_SECRET],
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    sameSite: 'lax',
+    secure: IS_PROD,
+    httpOnly: true,
+  })
+);
+
+app.use(async (req, res, next) => {
+  req.user = null;
+  req.actor = null; // the multi-company owner, when one is signed in
+  if (req.session && req.session.uid) {
+    const u = await db.get(`SELECT id, role, name, name_ar, email, phone, must_change, active, is_owner FROM users WHERE id=$1`, [req.session.uid]);
+    if (u && u.active) {
+      req.user = u;
+      if (u.role === 'portfolio') {
+        req.actor = u;
+        // With a company chosen, the owner acts as that company's client account, so every
+        // existing client route works unchanged and stays scoped to that one company.
+        const cid = parseInt(req.session.company, 10);
+        const c = cid ? await portfolioCompany(u.id, cid) : null;
+        if (c) req.user = { ...c, must_change: u.must_change, is_owner: 0 };
+        else if (req.session.company) req.session.company = null;
+      }
+    }
+    else req.session = null;
+  }
+  next();
+});
+
+async function portfolioCompany(portfolioId, clientId) {
+  return db.get(`SELECT u.id, u.role, u.name, u.name_ar, u.email, u.phone, u.must_change, u.active, u.is_owner
+                 FROM portfolio_clients p JOIN users u ON u.id=p.client_id
+                 WHERE p.portfolio_id=$1 AND p.client_id=$2 AND u.role='client' AND u.active=1`, [portfolioId, clientId]);
+}
+
+app.use('/api', (req, res, next) => {
+  if (['GET','HEAD','OPTIONS'].includes(req.method) || req.path === '/login' || req.path === '/session') return next();
+  if (!req.user) return next();
+  if (!req.session.csrf || req.get('x-csrf-token') !== req.session.csrf) return res.status(403).json({ error: 'csrf' });
+  next();
+});
+
+function requireAuth(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: 'unauthorized' });
+  next();
+}
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') return res.status(403).json({ error: 'forbidden' });
+  next();
+}
+function requireClient(req, res, next) {
+  if (!req.user || req.user.role !== 'client') return res.status(403).json({ error: 'forbidden' });
+  next();
+}
+
+function pubUser(u) {
+  if (!u) return null;
+  return { id: u.id, role: u.role, name: u.name, name_ar: u.name_ar, email: u.email, phone: u.phone, must_change: !!u.must_change, is_owner: !!u.is_owner };
+}
+// The signed-in person behind the session: the owner for multi-company accounts.
+const sessionPerson = (req) => req.actor || req.user;
+
+async function requirePermission(req, res, permission, clientId) {
+  if (!req.user || req.user.role !== 'admin') return false;
+  return can(db, req.user, permission, clientId);
+}
+
+async function audit(req, action, entityType = '', entityId = null, details = {}) {
+  try {
+    await db.run(`INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES ($1,$2,$3,$4,$5::jsonb)`, [req.user?.id || null, action, entityType, entityId == null ? null : String(entityId), JSON.stringify(details)]);
+  } catch (e) { console.error('[audit]', e.message); }
+}
+
+
+/* ---------------------------------- auth ------------------------------------ */
+const attempts = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of attempts) if (v.lockUntil && v.lockUntil < now && v.n === 0) attempts.delete(k);
+}, 10 * 60 * 1000).unref();
+
+app.post('/api/login', async (req, res) => {
+  const ip = req.ip || 'anon';
+  const rec = attempts.get(ip);
+  if (rec && rec.lockUntil > Date.now()) return res.status(429).json({ error: 'too_many_attempts' });
+
+  const { identifier = '', password = '' } = req.body || {};
+  const ident = String(identifier).trim();
+  const phone = U.normalizePhone(ident);
+  if (!ident || !password) return res.status(400).json({ error: 'fill_fields' });
+
+  const u = await db.get(`SELECT * FROM users WHERE lower(email)=$1 OR phone=$2`, [ident.toLowerCase(), phone]);
+  if (!u || !bcrypt.compareSync(String(password), u.password_hash)) {
+    const n = (rec ? rec.n : 0) + 1;
+    attempts.set(ip, { n, lockUntil: n >= 8 ? Date.now() + 10 * 60 * 1000 : 0 });
+    return res.status(401).json({ error: 'bad_credentials' });
+  }
+  if (!u.active) return res.status(403).json({ error: 'account_disabled' });
+
+  attempts.delete(ip);
+  req.session.uid = u.id;
+  req.session.company = null;
+  req.session.csrf = crypto.randomBytes(24).toString('hex');
+  res.json({ user: pubUser(u), csrf: req.session.csrf });
+});
+
+app.get('/api/session', (req, res) => {
+  if (!req.user) return res.json({ user: null });
+  if (!req.session.csrf) req.session.csrf = crypto.randomBytes(24).toString('hex');
+  res.json({ user: pubUser(req.user), portfolio: req.actor ? pubUser(req.actor) : null, csrf: req.session.csrf });
+});
+
+app.post('/api/logout', (req, res) => {
+  req.session = null;
+  res.json({ ok: true });
+});
+
+app.post('/api/password', requireAuth, async (req, res) => {
+  const { current = '', next: np = '' } = req.body || {};
+  const person = sessionPerson(req);
+  const me = await db.get(`SELECT password_hash FROM users WHERE id=$1`, [person.id]);
+  if (!bcrypt.compareSync(String(current), me.password_hash)) return res.status(400).json({ error: 'bad_current' });
+  if (String(np).length < 8) return res.status(400).json({ error: 'weak_password' });
+  if (String(np) === String(current)) return res.status(400).json({ error: 'same_password' });
+
+  await db.run(`UPDATE users SET password_hash=$1, must_change=0 WHERE id=$2`, [bcrypt.hashSync(String(np), 10), person.id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/brand', async (req, res) => { const rows=await db.all(`SELECT key,value FROM portal_settings WHERE key LIKE 'brand.%'`); const out={...(CONFIG.brand||{})}; for(const r of rows){const k=r.key.split('.')[1]; if(k) out[k]=r.value;} res.json(out); });
+
+/* ---------------------------- multi-company owner ---------------------------- */
+function requirePortfolio(req, res, next) {
+  if (!req.actor) return res.status(403).json({ error: 'forbidden' });
+  next();
+}
+
+app.get('/api/portfolio/companies', requirePortfolio, async (req, res) => {
+  const companies = await db.all(`
+    SELECT u.id, u.name, u.name_ar,
+           (SELECT COUNT(*)::int FROM files f WHERE f.client_id=u.id AND f.inbox=0) AS nfiles,
+           (SELECT MAX(f.created_at) FROM files f WHERE f.client_id=u.id AND f.inbox=0) AS last_file_at
+    FROM portfolio_clients p JOIN users u ON u.id=p.client_id
+    WHERE p.portfolio_id=$1 AND u.role='client' AND u.active=1
+    ORDER BY u.name`, [req.actor.id]);
+  res.json({ owner: pubUser(req.actor), active_company: req.user.role === 'client' ? req.user.id : null, companies });
+});
+
+app.post('/api/portfolio/select', requirePortfolio, async (req, res) => {
+  const cid = parseInt(req.body && req.body.client_id, 10);
+  const c = cid ? await portfolioCompany(req.actor.id, cid) : null;
+  if (!c) return res.status(404).json({ error: 'not_found' });
+  req.session.company = c.id;
+  res.json({ ok: true, company: pubUser(c) });
+});
+
+app.post('/api/portfolio/leave', requirePortfolio, (req, res) => {
+  req.session.company = null;
+  res.json({ ok: true });
+});
+
+/* --------------------------------- client ----------------------------------- */
+app.get('/api/me', requireClient, async (req, res) => {
+  const me = req.user;
+  const files = await db.all(
+    `WITH RECURSIVE folder_tree AS (
+       SELECT id, parent_id, sort_order, ARRAY[sort_order, id]::int[] AS order_path
+       FROM folders WHERE client_id=$1 AND parent_id IS NULL
+       UNION ALL
+       SELECT f.id, f.parent_id, f.sort_order, ft.order_path || ARRAY[f.sort_order, f.id]::int[]
+       FROM folders f JOIN folder_tree ft ON f.parent_id=ft.id
+       WHERE f.client_id=$1
+     )
+     SELECT f.id, f.name, f.size, f.mime, f.folder, f.folder_id, f.created_at
+      FROM files f
+      WHERE f.client_id=$1 AND f.inbox=0
+        AND (
+          f.folder_id IS NULL
+          OR NOT EXISTS (SELECT 1 FROM client_folder_access cfa WHERE cfa.client_id=$1)
+          OR EXISTS (
+            SELECT 1 FROM (
+              WITH RECURSIVE visible(id) AS (
+                SELECT cfa.folder_id FROM client_folder_access cfa WHERE cfa.client_id=$1
+                UNION
+                SELECT fo.id FROM folders fo JOIN visible v ON fo.parent_id=v.id
+              ) SELECT id FROM visible
+            ) v WHERE v.id=f.folder_id
+          )
+        )
+      ORDER BY COALESCE((SELECT order_path FROM folder_tree ft WHERE ft.id=f.folder_id), ARRAY[2147483647]::int[]), f.name ASC`,
+     [me.id]
+   );
+  const sent = await db.all(
+    `SELECT id, name, size, is_read, created_at FROM files WHERE sender_id=$1 AND inbox=1 ORDER BY created_at DESC`,
+    [me.id]
+  );
+  const folders = await db.all(`
+    WITH RECURSIVE visible(id) AS (
+      SELECT f.id FROM folders f
+      WHERE f.client_id=$1 AND (NOT EXISTS (SELECT 1 FROM client_folder_access cfa WHERE cfa.client_id=$1) OR f.id IN (SELECT cfa.folder_id FROM client_folder_access cfa WHERE cfa.client_id=$1))
+      UNION
+      SELECT f.id FROM folders f JOIN visible v ON f.parent_id=v.id WHERE f.client_id=$1
+    ), folder_tree AS (
+      SELECT f.id,f.parent_id,f.name,f.sort_order,ARRAY[f.sort_order,f.id]::int[] AS order_path
+      FROM folders f WHERE f.client_id=$1 AND f.parent_id IS NULL AND f.id IN (SELECT id FROM visible)
+      UNION ALL
+      SELECT f.id,f.parent_id,f.name,f.sort_order,ft.order_path || ARRAY[f.sort_order,f.id]::int[]
+      FROM folders f JOIN folder_tree ft ON f.parent_id=ft.id WHERE f.client_id=$1 AND f.id IN (SELECT id FROM visible)
+    )
+    SELECT ft.id,ft.parent_id,ft.name,ft.sort_order,COUNT(fi.id)::int AS file_count
+    FROM folder_tree ft LEFT JOIN files fi ON fi.folder_id=ft.id
+    GROUP BY ft.id,ft.parent_id,ft.name,ft.sort_order,ft.order_path
+    ORDER BY ft.order_path
+  `,[me.id]);
+  res.json({ user: pubUser(me), files, sent, folders });
+});
+
+app.get('/api/me/files', requireClient, async (req, res) => {
+  const me = req.user;
+  const files = await db.all(
+    `SELECT f.id, f.name, f.size, f.mime, f.folder, f.folder_id, f.created_at
+     FROM files f
+     WHERE f.client_id=$1 AND f.inbox=0
+       AND (
+         f.folder_id IS NULL
+         OR NOT EXISTS (SELECT 1 FROM client_folder_access cfa WHERE cfa.client_id=$1)
+         OR EXISTS (
+           WITH RECURSIVE visible(id) AS (
+             SELECT cfa.folder_id FROM client_folder_access cfa WHERE cfa.client_id=$1
+             UNION
+             SELECT fo.id FROM folders fo JOIN visible v ON fo.parent_id=v.id
+           )
+           SELECT 1 FROM visible v WHERE v.id=f.folder_id
+         )
+       )
+     ORDER BY f.folder ASC, f.name ASC`,
+    [me.id]
+  );
+  const sent = await db.all(
+    `SELECT id, name, size, is_read, created_at FROM files WHERE sender_id=$1 AND inbox=1 ORDER BY created_at DESC`,
+    [me.id]
+  );
+  const folders = await db.all(`
+    SELECT f.id,f.parent_id,f.name,f.sort_order,COUNT(fi.id)::int AS file_count
+    FROM folders f
+    LEFT JOIN files fi ON fi.folder_id=f.id
+    WHERE f.client_id=$1
+      AND (
+        NOT EXISTS (SELECT 1 FROM client_folder_access cfa WHERE cfa.client_id=$1)
+        OR EXISTS (
+          WITH RECURSIVE visible(id) AS (
+            SELECT cfa.folder_id FROM client_folder_access cfa WHERE cfa.client_id=$1
+            UNION
+            SELECT fo.id FROM folders fo JOIN visible v ON fo.parent_id=v.id
+          )
+          SELECT 1 FROM visible v WHERE v.id=f.id
+        )
+      )
+    GROUP BY f.id ORDER BY f.parent_id NULLS FIRST,f.sort_order,f.name
+  `,[me.id]);
+  res.json({ user: pubUser(me), files, sent, folders });
+});
+
+app.post('/api/me/send', requireClient, withUpload, async (req, res) => {
+  if (!req.files || !req.files.length) return res.status(400).json({ error: 'no_files' });
+  const note = U.sanitizeName((req.body && req.body.note) || '', 500);
+  const rows = await saveFiles({ client_id: req.user.id, sender_id: req.user.id, inbox: 1, files: req.files, note });
+  res.json({ ok: true, count: rows.length });
+});
+
+app.delete('/api/me/sent/:id', requireClient, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const f = await db.get(`SELECT id, sender_id, inbox FROM files WHERE id=$1`, [id]);
+  if (!f || f.sender_id !== req.user.id || f.inbox !== 1) return res.status(404).json({ error: 'not_found' });
+  await deleteFileRow(id);
+  res.json({ ok: true });
+});
+
+/* --------------------------------- admin ------------------------------------ */
+app.get('/api/admin/overview', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'view_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const owner = await isOwner(db, req.user.id);
+  const clientWhere = owner ? '' : `AND u.id IN (SELECT client_id FROM admin_client_access WHERE admin_id=${req.user.id} AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW()))`;
+  const clientsRow = await db.get(`SELECT COUNT(*)::int AS count FROM users u WHERE u.role='client' ${clientWhere}`);
+  const filesRow = await db.get(`SELECT COUNT(*)::int AS count, COALESCE(SUM(f.size), 0)::bigint AS bytes FROM files f JOIN users u ON u.id=f.client_id WHERE f.inbox=0 ${owner ? '' : `AND f.client_id IN (SELECT client_id FROM admin_client_access WHERE admin_id=${req.user.id} AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW()))`}`);
+  const unreadRow = await db.get(`SELECT COUNT(*)::int AS count FROM files f WHERE f.inbox=1 AND f.is_read=0 ${owner ? '' : `AND f.client_id IN (SELECT client_id FROM admin_client_access WHERE admin_id=${req.user.id} AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW()))`}`);
+  const inboxRow = await db.get(`SELECT COUNT(*)::int AS count FROM files f WHERE f.inbox=1 ${owner ? '' : `AND f.client_id IN (SELECT client_id FROM admin_client_access WHERE admin_id=${req.user.id} AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW()))`}`);
+
+  res.json({
+    stats: {
+      clients: clientsRow ? clientsRow.count : 0,
+      files: filesRow ? filesRow.count : 0,
+      unread: unreadRow ? unreadRow.count : 0,
+      inbox_count: inboxRow ? inboxRow.count : 0,
+      bytes: filesRow ? parseInt(filesRow.bytes, 10) || 0 : 0,
+    }
+  });
+});
+
+app.get('/api/admin/clients', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'view_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const owner = await isOwner(db, req.user.id);
+  const scope = owner ? '' : `AND u.id IN (SELECT client_id FROM admin_client_access WHERE admin_id=${req.user.id} AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW()))`;
+  const list = await db.all(`
+    SELECT u.id, u.name, u.name_ar, u.email, u.phone, u.active, u.created_at, u.group_id, g.name AS group_name,
+           COUNT(f.id)::int AS nfiles,
+           COALESCE(SUM(f.size), 0)::bigint AS bytes,
+           MAX(f.created_at) AS last_upload
+    FROM users u
+    LEFT JOIN files f ON f.client_id = u.id AND f.inbox = 0
+    LEFT JOIN client_groups g ON g.id = u.group_id
+    WHERE u.role = 'client' ${scope}
+    GROUP BY u.id, g.name
+    ORDER BY u.id DESC
+  `);
+  res.json({ clients: list });
+});
+
+
+app.post('/api/admin/clients', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const { name, name_ar = '', email, phone, password } = req.body || {};
+  const sName = U.sanitizeName(name, 120);
+  const sAr = U.sanitizeName(name_ar, 120);
+  const sEmail = String(email || '').trim().toLowerCase();
+  const sPhone = U.normalizePhone(phone);
+
+  if (!sName || !U.validEmail(sEmail) || sPhone.length < 8) {
+    return res.status(400).json({ error: 'invalid_client_data' });
+  }
+
+  const dup = await db.get(`SELECT id FROM users WHERE lower(email)=$1 OR phone=$2`, [sEmail, sPhone]);
+  if (dup) return res.status(409).json({ error: 'email_or_phone_exists' });
+
+  const tempPw = password ? String(password) : sPhone;
+  const hash = bcrypt.hashSync(tempPw, 10);
+
+  const r = await db.run(
+    `INSERT INTO users (role, name, name_ar, email, phone, password_hash, must_change, active)
+     VALUES ('client', $1, $2, $3, $4, $5, 1, 1) RETURNING id`,
+    [sName, sAr, sEmail, sPhone, hash]
+  );
+  const newId = r.rows && r.rows[0] ? r.rows[0].id : r.lastID;
+
+  res.json({
+    client: { id: newId, role: 'client', name: sName, name_ar: sAr, email: sEmail, phone: sPhone, must_change: true, active: 1 },
+    initial_password: tempPw,
+    used_phone_as_password: !password
+  });
+});
+
+app.put('/api/admin/clients/:id', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT * FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+
+  const { name, name_ar, email, phone, active } = req.body || {};
+  const sName = name !== undefined ? U.sanitizeName(name, 120) : c.name;
+  const sAr = name_ar !== undefined ? U.sanitizeName(name_ar, 120) : c.name_ar;
+  const sEmail = email !== undefined ? String(email).trim().toLowerCase() : c.email;
+  const sPhone = phone !== undefined ? U.normalizePhone(phone) : c.phone;
+  const sActive = active !== undefined ? (active ? 1 : 0) : c.active;
+
+  if (!sName || !U.validEmail(sEmail) || sPhone.length < 8) return res.status(400).json({ error: 'invalid_data' });
+
+  const dup = await db.get(`SELECT id FROM users WHERE (lower(email)=$1 OR phone=$2) AND id<>$3`, [sEmail, sPhone, id]);
+  if (dup) return res.status(409).json({ error: 'conflict' });
+
+  await db.run(
+    `UPDATE users SET name=$1, name_ar=$2, email=$3, phone=$4, active=$5 WHERE id=$6`,
+    [sName, sAr, sEmail, sPhone, sActive, id]
+  );
+
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/clients/:id', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT id FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+
+  const files = await db.all(`SELECT stored FROM files WHERE client_id=$1`, [id]);
+  for (const f of files) {
+    await deleteFile(f.stored);
+  }
+  await db.run(`DELETE FROM users WHERE id=$1`, [id]);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/clients/:id/reset', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT id, phone FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+
+  const temp = c.phone;
+  await db.run(`UPDATE users SET password_hash=$1, must_change=1 WHERE id=$2`, [bcrypt.hashSync(temp, 10), id]);
+  res.json({ ok: true, initial_password: temp });
+});
+
+app.post('/api/admin/clients/:id/reset-password', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT id, phone FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+
+  const temp = c.phone;
+  await db.run(`UPDATE users SET password_hash=$1, must_change=1 WHERE id=$2`, [bcrypt.hashSync(temp, 10), id]);
+  res.json({ ok: true, initial_password: temp, temp_password: temp });
+});
+
+app.get('/api/admin/client-folders/:id', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'view_files', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT id, name, name_ar, email, phone FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+
+  const files = await db.all(
+    `SELECT f.id, f.name, f.size, f.mime, f.folder, f.folder_id, f.note, f.created_at, f.client_id, s.name AS sender_name,
+            EXISTS (SELECT 1 FROM file_notes fn WHERE fn.file_id=f.id AND NOT EXISTS (SELECT 1 FROM file_note_reads fr WHERE fr.note_id=fn.id AND fr.admin_id=$2)) AS has_unread_note
+     FROM files f
+     LEFT JOIN users s ON s.id = f.sender_id
+     WHERE f.client_id=$1 AND f.inbox=0
+     ORDER BY f.folder ASC, f.name ASC`,
+    [id, req.user.id]
+  );
+
+  const folders = [...new Set(files.map(f => f.folder).filter(Boolean))].sort();
+  const folderTree = await db.all(`WITH RECURSIVE folder_tree AS (
+       SELECT id,client_id,parent_id,name,sort_order,drive_id,name::text AS folder_path,ARRAY[sort_order,id]::int[] AS order_path
+       FROM folders WHERE client_id=$1 AND parent_id IS NULL
+       UNION ALL
+       SELECT f.id,f.client_id,f.parent_id,f.name,f.sort_order,f.drive_id,(ft.folder_path || ' / ' || f.name) AS folder_path,ft.order_path || ARRAY[f.sort_order,f.id]::int[]
+       FROM folders f JOIN folder_tree ft ON f.parent_id=ft.id WHERE f.client_id=$1
+     )
+     SELECT ft.id,ft.client_id,ft.parent_id,ft.name,ft.sort_order,ft.drive_id,ft.folder_path,COUNT(fi.id)::int AS file_count
+     FROM folder_tree ft LEFT JOIN files fi ON fi.folder_id=ft.id GROUP BY ft.id,ft.client_id,ft.parent_id,ft.name,ft.sort_order,ft.drive_id,ft.folder_path,ft.order_path
+     ORDER BY ft.order_path`, [id]);
+
+  res.json({ client: c, files, folders, folderTree });
+});
+
+app.get('/api/admin/clients/:id/files', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'view_files', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT id, name, name_ar, email, phone FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+
+  const files = await db.all(
+    `SELECT f.id, f.name, f.size, f.mime, f.folder, f.folder_id, f.note, f.created_at, f.client_id, s.name AS sender_name,
+            EXISTS (SELECT 1 FROM file_notes fn WHERE fn.file_id=f.id AND NOT EXISTS (SELECT 1 FROM file_note_reads fr WHERE fr.note_id=fn.id AND fr.admin_id=$2)) AS has_unread_note
+     FROM files f
+     LEFT JOIN users s ON s.id = f.sender_id
+     WHERE f.client_id=$1 AND f.inbox=0
+     ORDER BY f.folder ASC, f.name ASC`,
+    [id, req.user.id]
+  );
+
+  const folders = [...new Set(files.map(f => f.folder).filter(Boolean))].sort();
+  const folderTree = await db.all(`WITH RECURSIVE folder_tree AS (
+       SELECT id,client_id,parent_id,name,sort_order,drive_id,name::text AS folder_path,ARRAY[sort_order,id]::int[] AS order_path
+       FROM folders WHERE client_id=$1 AND parent_id IS NULL
+       UNION ALL
+       SELECT f.id,f.client_id,f.parent_id,f.name,f.sort_order,f.drive_id,(ft.folder_path || ' / ' || f.name) AS folder_path,ft.order_path || ARRAY[f.sort_order,f.id]::int[]
+       FROM folders f JOIN folder_tree ft ON f.parent_id=ft.id WHERE f.client_id=$1
+     )
+     SELECT ft.id,ft.client_id,ft.parent_id,ft.name,ft.sort_order,ft.drive_id,ft.folder_path,COUNT(fi.id)::int AS file_count
+     FROM folder_tree ft LEFT JOIN files fi ON fi.folder_id=ft.id GROUP BY ft.id,ft.client_id,ft.parent_id,ft.name,ft.sort_order,ft.drive_id,ft.folder_path,ft.order_path
+     ORDER BY ft.order_path`, [id]);
+
+  res.json({ client: c, files, folders, folderTree });
+});
+
+app.post('/api/admin/clients/:id/files', requireAdmin, withUpload, async (req, res) => {
+  if (!(await requirePermission(req, res, 'upload_files', parseInt(req.params.id, 10)))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const c = await db.get(`SELECT id FROM users WHERE id=$1 AND role='client'`, [id]);
+  if (!c) return res.status(404).json({ error: 'not_found' });
+  if (!req.files || !req.files.length) return res.status(400).json({ error: 'no_files' });
+
+  const folder = U.sanitizeFolder((req.body && req.body.folder) || '');
+  const folderId = req.body && req.body.folder_id ? parseInt(req.body.folder_id, 10) : null;
+  let driveParentId = null;
+  if (folderId) {
+    const folderRow = await db.get(`SELECT drive_id, client_id FROM folders WHERE id=$1 AND client_id=$2`, [folderId, c.id]);
+    if (!folderRow) return res.status(400).json({ error: 'invalid_folder' });
+    driveParentId = folderRow.drive_id;
+  }
+  const note = U.sanitizeName((req.body && req.body.note) || '', 300);
+
+  const rows = await saveFiles({ client_id: c.id, sender_id: req.user.id, inbox: 0, folder, note, files: req.files, driveParentId, folderId });
+  res.json({ ok: true, saved: rows.length });
+});
+
+app.put('/api/admin/files/:id', requireAdmin, async (req, res) => {
+  const f = await db.get(`SELECT * FROM files WHERE id=$1`, [req.params.id]);
+  if (!f) return res.status(404).json({ error: 'not_found' });
+  if (!(await requirePermission(req, res, 'view_files', f.client_id))) return res.status(403).json({ error: 'permission_denied' });
+  const b = req.body || {};
+  const newName = b.name !== undefined ? U.sanitizeFilename(String(b.name)) : f.name;
+  const newFolder = b.folder !== undefined ? U.sanitizeFolder(String(b.folder)) : f.folder;
+  const newClientId = b.client_id !== undefined ? parseInt(b.client_id, 10) : f.client_id;
+  const newInbox = b.inbox !== undefined ? parseInt(b.inbox, 10) : f.inbox;
+  if (b.name !== undefined && !(await requirePermission(req,res,'rename_files',f.client_id))) return res.status(403).json({error:'permission_denied'});
+  if (b.client_id !== undefined && newClientId !== f.client_id) {
+    if (!(await requirePermission(req,res,'manage_folders',f.client_id)) || !(await requirePermission(req,res,'manage_folders',newClientId))) return res.status(403).json({error:'permission_denied'});
+  }
+  let newFolderId = b.folder_id !== undefined ? (b.folder_id ? parseInt(b.folder_id,10) : null) : f.folder_id;
+  if (b.folder_id !== undefined) {
+    if (!(await requirePermission(req,res,'manage_folders',f.client_id))) return res.status(403).json({error:'permission_denied'});
+    if (newFolderId) { const target=await db.get(`SELECT id,drive_id,client_id FROM folders WHERE id=$1 AND client_id=$2`,[newFolderId,f.client_id]); if(!target)return res.status(400).json({error:'invalid_folder'}); await moveFile(f.stored,target.drive_id); }
+    else if (f.folder_id) { await moveFile(f.stored,process.env.GOOGLE_DRIVE_FOLDER_ID); }
+  }
+  await db.run(`UPDATE files SET name=$1, folder=$2, folder_id=$3, client_id=$4, inbox=$5 WHERE id=$6`,[newName,newFolder,newFolderId,newClientId,newInbox,f.id]);
+  await audit(req,'file_updated','file',f.id,{name:newName,folder_id:newFolderId}); res.json({ ok: true });
+});
+
+// Move several files at once to any client, into its main folder or any folder/subfolder.
+// Files from the inbox are filed into the destination as they move.
+app.post('/api/admin/files/move', requireAdmin, async (req, res) => {
+  const b = req.body || {};
+  const ids = [...new Set((Array.isArray(b.file_ids) ? b.file_ids : []).map((x) => parseInt(x, 10)).filter((x) => x > 0))].slice(0, 500);
+  if (!ids.length) return res.status(400).json({ error: 'no_files' });
+  const clientId = parseInt(b.client_id, 10);
+  const client = clientId ? await db.get(`SELECT id FROM users WHERE id=$1 AND role='client'`, [clientId]) : null;
+  if (!client) return res.status(404).json({ error: 'not_found' });
+  if (!(await requirePermission(req, res, 'manage_folders', clientId))) return res.status(403).json({ error: 'permission_denied' });
+
+  const folderId = b.folder_id ? parseInt(b.folder_id, 10) : null;
+  let target = { driveId: process.env.GOOGLE_DRIVE_FOLDER_ID, name: '' };
+  if (folderId) {
+    const fo = await db.get(`SELECT id, name, drive_id FROM folders WHERE id=$1 AND client_id=$2`, [folderId, clientId]);
+    if (!fo) return res.status(400).json({ error: 'invalid_folder' });
+    target = { driveId: fo.drive_id, name: fo.name };
+  }
+
+  const files = await db.all(`SELECT id, client_id, stored, folder_id, inbox FROM files WHERE id=ANY($1::int[])`, [ids]);
+  const canSource = new Map();
+  const failed = ids.filter((id) => !files.some((f) => f.id === id)).map((id) => ({ id, error: 'not_found' }));
+  let moved = 0;
+  for (const f of files) {
+    if (!canSource.has(f.client_id)) canSource.set(f.client_id, await requirePermission(req, res, 'manage_folders', f.client_id));
+    if (!canSource.get(f.client_id)) { failed.push({ id: f.id, error: 'permission_denied' }); continue; }
+    if (f.client_id === clientId && (f.folder_id || null) === folderId && !f.inbox) { moved++; continue; }
+    try {
+      if (target.driveId) await moveFile(f.stored, target.driveId);
+      await db.run(`UPDATE files SET client_id=$1, folder_id=$2, folder=$3, inbox=0 WHERE id=$4`, [clientId, folderId, target.name, f.id]);
+      moved++;
+    } catch (e) {
+      console.error('[move] file', f.id, e.message);
+      failed.push({ id: f.id, error: driveErrorCode(e) || 'move_failed' });
+    }
+  }
+  await audit(req, 'files_moved', 'client', clientId, { folder_id: folderId, moved, failed: failed.length });
+  res.json({ ok: true, moved, failed });
+});
+
+app.delete('/api/admin/files/:id', requireAdmin, async (req, res) => {
+  const existingForPerm = await db.get(`SELECT client_id FROM files WHERE id=$1`, [req.params.id]);
+  if (!existingForPerm) return res.status(404).json({ error: 'not_found' });
+  if (!(await requirePermission(req, res, 'delete_files', existingForPerm.client_id))) return res.status(403).json({ error: 'permission_denied' });
+  const ok = await deleteFileRow(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'not_found' });
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/inbox', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'view_files'))) return res.status(403).json({ error: 'permission_denied' });
+  const items = await db.all(`
+    SELECT f.id, f.name, f.size, f.mime, f.note, f.created_at, f.is_read,
+           c.id AS client_id, c.name AS sender_name, c.email AS sender_email, c.phone AS sender_phone,
+           EXISTS (SELECT 1 FROM file_notes fn WHERE fn.file_id=f.id AND NOT EXISTS (SELECT 1 FROM file_note_reads fr WHERE fr.note_id=fn.id AND fr.admin_id=$1)) AS has_unread_note
+    FROM files f
+    JOIN users c ON c.id = f.client_id
+    WHERE f.inbox = 1
+    ORDER BY f.created_at DESC
+  `, [req.user.id]);
+  await db.run(`UPDATE files SET is_read=1 WHERE inbox=1 AND is_read=0`);
+  res.json({ inbox: items });
+});
+
+app.post('/api/admin/inbox/:id/file', requireAdmin, async (req, res) => {
+  const inboxForPerm = await db.get(`SELECT client_id FROM files WHERE id=$1 AND inbox=1`, [req.params.id]);
+  if (!inboxForPerm) return res.status(404).json({ error: 'not_found' });
+  if (!(await requirePermission(req, res, 'upload_files', inboxForPerm.client_id))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const f = await db.get(`SELECT id FROM files WHERE id=$1 AND inbox=1`, [id]);
+  if (!f) return res.status(404).json({ error: 'not_found' });
+
+  const folder = U.sanitizeFolder((req.body && req.body.folder) || '');
+  await db.run(`UPDATE files SET inbox=0, folder=$1, is_read=1 WHERE id=$2`, [folder, id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/files', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'view_files'))) return res.status(403).json({ error: 'permission_denied' });
+  const { q = '', client_id = '' } = req.query || {};
+  let sql = `
+    SELECT f.id, f.name, f.size, f.mime, f.folder, f.folder_id, f.created_at, f.client_id, c.name AS client_name,
+           EXISTS (SELECT 1 FROM file_notes fn WHERE fn.file_id=f.id AND NOT EXISTS (SELECT 1 FROM file_note_reads fr WHERE fr.note_id=fn.id AND fr.admin_id=$1)) AS has_unread_note
+    FROM files f
+    JOIN users c ON c.id = f.client_id
+    WHERE f.inbox = 0
+  `;
+  const params = [req.user.id];
+  if (client_id) {
+    params.push(parseInt(client_id, 10));
+    sql += ` AND f.client_id = $${params.length}`;
+  }
+  // Multi-word "AND" search: every word must appear somewhere across the file
+  // name, folder, client name, or file notes, in any order.
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  for (const w of words) {
+    params.push(`%${w}%`);
+    const p = `$${params.length}`;
+    sql += ` AND (lower(f.name) LIKE ${p} OR lower(f.folder) LIKE ${p} OR lower(c.name) LIKE ${p} OR lower(c.name_ar) LIKE ${p}
+      OR EXISTS (SELECT 1 FROM file_notes fn2 WHERE fn2.file_id=f.id AND lower(fn2.note) LIKE ${p}))`;
+  }
+  sql += ` ORDER BY f.created_at DESC LIMIT 2000`;
+
+  const files = await db.all(sql, params);
+  res.json({ files });
+});
+
+
+/* -------------------------- admin management / permissions ------------------- */
+app.get('/api/admin/profile', requireAdmin, async (req, res) => {
+  res.json({ admin: pubUser(req.user), ...(await getAdminProfile(db, req.user.id)) });
+});
+
+app.get('/api/admin/admins', requireAdmin, async (req, res) => {
+  if (!(await isOwner(db, req.user.id))) return res.status(403).json({ error: 'owner_only' });
+  const admins = await db.all(`SELECT id,name,name_ar,email,phone,active,is_owner,created_at FROM users WHERE role='admin' ORDER BY is_owner DESC,id ASC`);
+  for (const a of admins) {
+    a.permissions = (await db.all(`SELECT permission_key, starts_at, expires_at FROM admin_permissions WHERE admin_id=$1 ORDER BY permission_key`, [a.id]));
+    a.client_access = (await db.all(`SELECT aca.client_id, u.name, u.name_ar, aca.starts_at, aca.expires_at FROM admin_client_access aca JOIN users u ON u.id=aca.client_id WHERE aca.admin_id=$1 ORDER BY u.name`, [a.id]));
+  }
+  res.json({ admins, permissions: PERMISSIONS });
+});
+
+app.post('/api/admin/admins', requireAdmin, async (req, res) => {
+  if (!(await isOwner(db, req.user.id))) return res.status(403).json({ error: 'owner_only' });
+  const b=req.body||{}; const name=U.sanitizeName(b.name,120), name_ar=U.sanitizeName(b.name_ar||'',120);
+  const email=String(b.email||'').trim().toLowerCase(), phone=U.normalizePhone(b.phone||'');
+  if(!name || !U.validEmail(email) || phone.length<8) return res.status(400).json({error:'invalid_data'});
+  const dup=await db.get(`SELECT id FROM users WHERE lower(email)=$1 OR phone=$2`,[email,phone]);
+  if(dup) return res.status(409).json({error:'email_or_phone_exists'});
+  const pw=b.password?String(b.password):phone;
+  const r=await db.run(`INSERT INTO users(role,name,name_ar,email,phone,password_hash,must_change,active,is_owner) VALUES('admin',$1,$2,$3,$4,$5,1,1,0) RETURNING id`,[name,name_ar,email,phone,bcrypt.hashSync(pw,10)]);
+  const id=r.rows[0].id; await audit(req,'admin_created','user',id,{name,email});
+  res.json({ok:true,id,initial_password:pw});
+});
+
+app.put('/api/admin/admins/:id', requireAdmin, async (req,res)=>{
+  if (!(await isOwner(db, req.user.id))) return res.status(403).json({error:'owner_only'});
+  const id=parseInt(req.params.id,10); const a=await db.get(`SELECT * FROM users WHERE id=$1 AND role='admin'`,[id]);
+  if(!a) return res.status(404).json({error:'not_found'}); if(a.is_owner) return res.status(400).json({error:'owner_locked'});
+  const b=req.body||{}; const name=b.name!==undefined?U.sanitizeName(b.name,120):a.name; const name_ar=b.name_ar!==undefined?U.sanitizeName(b.name_ar,120):a.name_ar;
+  const email=b.email!==undefined?String(b.email).trim().toLowerCase():a.email; const phone=b.phone!==undefined?U.normalizePhone(b.phone):a.phone; const active=b.active!==undefined?(b.active?1:0):a.active;
+  if(!name||!U.validEmail(email)||phone.length<8)return res.status(400).json({error:'invalid_data'});
+  const dup=await db.get(`SELECT id FROM users WHERE (lower(email)=$1 OR phone=$2) AND id<>$3`,[email,phone,id]); if(dup)return res.status(409).json({error:'conflict'});
+  await db.run(`UPDATE users SET name=$1,name_ar=$2,email=$3,phone=$4,active=$5 WHERE id=$6`,[name,name_ar,email,phone,active,id]);
+  if(b.password){ await db.run(`UPDATE users SET password_hash=$1,must_change=1 WHERE id=$2`,[bcrypt.hashSync(String(b.password),10),id]); }
+  await audit(req,'admin_updated','user',id,{active}); res.json({ok:true});
+});
+
+app.delete('/api/admin/admins/:id', requireAdmin, async (req,res)=>{
+  if (!(await isOwner(db, req.user.id))) return res.status(403).json({error:'owner_only'});
+  const id=parseInt(req.params.id,10); const a=await db.get(`SELECT id,is_owner FROM users WHERE id=$1 AND role='admin'`,[id]);
+  if(!a) return res.status(404).json({error:'not_found'}); if(a.is_owner || id===req.user.id)return res.status(400).json({error:'owner_locked'});
+  await db.run(`DELETE FROM users WHERE id=$1`,[id]); await audit(req,'admin_deleted','user',id); res.json({ok:true});
+});
+
+app.put('/api/admin/admins/:id/permissions', requireAdmin, async (req,res)=>{
+  if (!(await isOwner(db, req.user.id))) return res.status(403).json({error:'owner_only'});
+  const id=parseInt(req.params.id,10); const target=await db.get(`SELECT id,is_owner FROM users WHERE id=$1 AND role='admin'`,[id]);
+  if(!target)return res.status(404).json({error:'not_found'}); if(target.is_owner)return res.status(400).json({error:'owner_locked'});
+  const allowed=new Set(PERMISSIONS.map(p=>p.key)); const items=Array.isArray(req.body?.permissions)?req.body.permissions:[];
+  await db.transaction(async tx=>{ await tx.query(`DELETE FROM admin_permissions WHERE admin_id=$1`,[id]); for(const x of items){ if(!allowed.has(x.permission_key))continue; const starts=x.starts_at?new Date(x.starts_at):new Date(); const expires=x.expires_at?new Date(x.expires_at):null; if(expires && Number.isNaN(expires.getTime()))continue; await tx.query(`INSERT INTO admin_permissions(admin_id,permission_key,granted_by,starts_at,expires_at) VALUES($1,$2,$3,$4,$5)`,[id,x.permission_key,req.user.id,starts,expires]); }});
+  await audit(req,'admin_permissions_changed','user',id,{permissions:items}); res.json({ok:true});
+});
+
+app.put('/api/admin/admins/:id/client-access', requireAdmin, async (req,res)=>{
+  if (!(await isOwner(db, req.user.id))) return res.status(403).json({error:'owner_only'});
+  const id=parseInt(req.params.id,10); const target=await db.get(`SELECT id,is_owner FROM users WHERE id=$1 AND role='admin'`,[id]);
+  if(!target)return res.status(404).json({error:'not_found'}); if(target.is_owner)return res.status(400).json({error:'owner_locked'});
+  const items=Array.isArray(req.body?.clients)?req.body.clients:[];
+  await db.transaction(async tx=>{ await tx.query(`DELETE FROM admin_client_access WHERE admin_id=$1`,[id]); for(const x of items){ const cid=parseInt(x.client_id,10); if(!cid)continue; const c=await tx.query(`SELECT id FROM users WHERE id=$1 AND role='client'`,[cid]); if(!c.rows.length)continue; const starts=x.starts_at?new Date(x.starts_at):new Date(); const expires=x.expires_at?new Date(x.expires_at):null; if(expires && Number.isNaN(expires.getTime()))continue; await tx.query(`INSERT INTO admin_client_access(admin_id,client_id,granted_by,starts_at,expires_at) VALUES($1,$2,$3,$4,$5)`,[id,cid,req.user.id,starts,expires]); }});
+  await audit(req,'admin_client_access_changed','user',id,{clients:items}); res.json({ok:true});
+});
+
+app.get('/api/admin/audit', requireAdmin, async (req,res)=>{
+  if (!(await isOwner(db, req.user.id)) && !(await hasPermission(db, req.user.id,'settings'))) return res.status(403).json({error:'permission_denied'});
+  const rows=await db.all(`SELECT a.*,u.name AS actor_name FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 500`); res.json({logs:rows});
+});
+
+/* ------------------------- client folder visibility ------------------------- */
+app.get('/api/admin/clients/:id/folder-visibility', requireAdmin, async (req,res)=>{
+  const cid=parseInt(req.params.id,10);
+  if (!(await requirePermission(req,res,'manage_clients',cid)) && !(await requirePermission(req,res,'manage_folders',cid))) return res.status(403).json({error:'permission_denied'});
+  const client=await db.get(`SELECT id,name,name_ar FROM users WHERE id=$1 AND role='client'`,[cid]);
+  if(!client)return res.status(404).json({error:'not_found'});
+  const folders=await db.all(`
+    SELECT f.id,f.parent_id,f.name,f.sort_order,COUNT(fi.id)::int AS file_count,
+           EXISTS(SELECT 1 FROM client_folder_access cfa WHERE cfa.client_id=$1 AND cfa.folder_id=f.id) AS selected
+    FROM folders f LEFT JOIN files fi ON fi.folder_id=f.id
+    WHERE f.client_id=$1
+    GROUP BY f.id
+    ORDER BY f.parent_id NULLS FIRST,f.sort_order,f.name`,[cid]);
+  const count=await db.get(`SELECT COUNT(*)::int AS n FROM client_folder_access WHERE client_id=$1`,[cid]);
+  res.json({client,restricted:count.n>0,folders});
+});
+
+app.put('/api/admin/clients/:id/folder-visibility', requireAdmin, async (req,res)=>{
+  const cid=parseInt(req.params.id,10);
+  if (!(await requirePermission(req,res,'manage_clients',cid)) && !(await requirePermission(req,res,'manage_folders',cid))) return res.status(403).json({error:'permission_denied'});
+  const client=await db.get(`SELECT id FROM users WHERE id=$1 AND role='client'`,[cid]);
+  if(!client)return res.status(404).json({error:'not_found'});
+  const restricted=!!req.body?.restricted;
+  const ids=[...new Set((Array.isArray(req.body?.folder_ids)?req.body.folder_ids:[]).map(x=>parseInt(x,10)).filter(Number.isInteger))];
+  const valid=ids.length?await db.all(`SELECT id FROM folders WHERE client_id=$1 AND id=ANY($2::int[])`,[cid,ids]):[];
+  if(valid.length!==ids.length)return res.status(400).json({error:'invalid_folder'});
+  await db.transaction(async tx=>{
+    await tx.query(`DELETE FROM client_folder_access WHERE client_id=$1`,[cid]);
+    if(restricted && ids.length){
+      for(const folderId of ids){
+        await tx.query(`INSERT INTO client_folder_access(client_id,folder_id,granted_by) VALUES($1,$2,$3)`,[cid,folderId,req.user.id]);
+      }
+    }
+  });
+  await audit(req,'client_folder_visibility_changed','client',cid,{restricted,folder_ids:ids});
+  res.json({ok:true,restricted,folder_ids:ids});
+});
+
+/* -------------------------------- folders ----------------------------------- */
+
+app.post('/api/admin/clients/:id/folder-upload', requireAdmin, withUploadSingle, async (req,res)=>{
+  const cid=parseInt(req.params.id,10);
+  if(!(await requirePermission(req,res,'upload_files',cid)))return res.status(403).json({error:'permission_denied'});
+  if(!req.file)return res.status(400).json({error:'no_file'});
+  const baseParent=req.body?.parent_id?parseInt(req.body.parent_id,10):null;
+  const relative=String(req.body?.relative_path||req.file.originalname||'').replaceAll('\\','/').replace(/^\/+|\/+$/g,'');
+  const parts=relative.split('/').filter(Boolean);
+  const fileName=U.sanitizeFilename(U.latinFix(parts.pop()||req.file.originalname));
+  const folderPath=parts.join('/');
+  const target=await ensureFolderPath(cid,baseParent,folderPath);
+  const uploaded=await uploadFile({...req.file,originalname:fileName},target.driveId);
+  const r=await db.run(`INSERT INTO files (client_id,sender_id,inbox,name,stored,size,mime,folder,folder_id,note,is_read) VALUES($1,$2,0,$3,$4,$5,$6,$7,$8,'',0) RETURNING id`,[cid,req.user.id,fileName,uploaded.stored,req.file.size||0,req.file.mimetype||'',folderPath ? parts[parts.length-1] || '' : '',target.folderId||null]);
+  await audit(req,'folder_file_uploaded','client',cid,{file_id:r.rows[0].id,relative_path:relative});
+  res.json({ok:true,file_id:r.rows[0].id,relative_path:relative});
+});
+
+app.get('/api/admin/folders/:id/download', requireAdmin, async (req,res)=>{
+  const id=parseInt(req.params.id,10); const folder=await db.get(`SELECT * FROM folders WHERE id=$1`,[id]);
+  if(!folder)return res.status(404).json({error:'not_found'});
+  if(!(await requirePermission(req,res,'view_files',folder.client_id)))return res.status(403).json({error:'permission_denied'});
+  const data=await getFolderZipEntries(id,folder.client_id); if(!data)return res.status(404).json({error:'not_found'});
+  if(!data.entries.length)return res.status(400).json({error:'folder_empty'});
+  await sendZip(res,data.entries,folder.name);
+});
+
+app.get('/api/admin/folders/download-selected', requireAdmin, async (req,res)=>{
+  let ids=[]; try{ids=JSON.parse(String(req.query.ids||'[]'));}catch(_){return res.status(400).json({error:'invalid_ids'});}
+  ids=[...new Set((Array.isArray(ids)?ids:[]).map(Number).filter(Number.isInteger))].slice(0,50); if(!ids.length)return res.status(400).json({error:'invalid_ids'});
+  const all=[]; for(const id of ids){const f=await db.get(`SELECT id,client_id,name FROM folders WHERE id=$1`,[id]); if(!f)continue; if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'}); const data=await getFolderZipEntries(id,f.client_id); if(data)all.push(...data.entries.map(x=>({...x,path:`${f.name}/${x.path}`})));}
+  if(!all.length)return res.status(400).json({error:'folder_empty'}); await sendZip(res,all,'selected-folders');
+});
+
+// Combined bulk download for the per-client folder browser, where an admin can
+// select both files and subfolders at once (mirrors /api/client/download-selected).
+app.get('/api/admin/download-selected', requireAdmin, async (req,res)=>{
+  let folderIds=[],fileIds=[]; try{folderIds=JSON.parse(String(req.query.folder_ids||'[]'));fileIds=JSON.parse(String(req.query.file_ids||'[]'));}catch(_){return res.status(400).json({error:'invalid_ids'});}
+  folderIds=[...new Set((Array.isArray(folderIds)?folderIds:[]).map(Number).filter(Number.isInteger))].slice(0,50);
+  fileIds=[...new Set((Array.isArray(fileIds)?fileIds:[]).map(Number).filter(Number.isInteger))].slice(0,100);
+  if(!folderIds.length && !fileIds.length) return res.status(400).json({error:'invalid_ids'});
+  const entries=[];
+  for(const id of folderIds){const f=await db.get(`SELECT id,client_id,name FROM folders WHERE id=$1`,[id]); if(!f)continue; if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'}); const data=await getFolderZipEntries(id,f.client_id); if(data)entries.push(...data.entries.map(x=>({...x,path:`${f.name}/${x.path}`})));}
+  for(const id of fileIds){const f=await db.get(`SELECT id,client_id,name,stored,created_at FROM files WHERE id=$1`,[id]); if(!f)continue; if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'}); entries.push({...f,path:f.name});}
+  if(!entries.length)return res.status(400).json({error:'nothing_selected'}); await sendZip(res,entries,'selected-items');
+});
+
+
+app.get('/api/client/download-selected', requireAuth, async (req,res)=>{
+  if(req.user.role!=='client')return res.status(403).json({error:'not_allowed'});
+  let folderIds=[],fileIds=[]; try{folderIds=JSON.parse(String(req.query.folder_ids||'[]'));fileIds=JSON.parse(String(req.query.file_ids||'[]'));}catch(_){return res.status(400).json({error:'invalid_ids'});}
+  folderIds=[...new Set((Array.isArray(folderIds)?folderIds:[]).map(Number).filter(Number.isInteger))].slice(0,50); fileIds=[...new Set((Array.isArray(fileIds)?fileIds:[]).map(Number).filter(Number.isInteger))].slice(0,100);
+  const entries=[]; for(const id of folderIds){const data=await getFolderZipEntries(id,req.user.id);if(data)entries.push(...data.entries.map(x=>({...x,path:`${data.root.name}/${x.path}`})));}
+  if(fileIds.length){const rows=await db.all(`SELECT id,name,stored,created_at FROM files WHERE client_id=$1 AND inbox=0 AND id=ANY($2::int[])`,[req.user.id,fileIds]);entries.push(...rows.map(f=>({...f,path:f.name})));}
+  if(!entries.length)return res.status(404).json({error:'not_found'}); await sendZip(res,entries,'selected-items');
+});
+
+app.get('/api/folder/:id/download', requireAuth, async (req,res)=>{
+  const id=parseInt(req.params.id,10); const folder=await db.get(`SELECT * FROM folders WHERE id=$1`,[id]); if(!folder)return res.status(404).json({error:'not_found'});
+  if(req.user.role==='admin'){if(!(await can(db,req.user,'view_files',folder.client_id)))return res.status(403).json({error:'not_allowed'});} else if(folder.client_id!==req.user.id || !(await can(db,req.user,'view_files',folder.client_id))) return res.status(403).json({error:'not_allowed'});
+  const data=await getFolderZipEntries(id,folder.client_id); if(!data)return res.status(404).json({error:'not_found'}); if(!data.entries.length)return res.status(400).json({error:'folder_empty'}); await sendZip(res,data.entries,folder.name);
+});
+
+app.get('/api/admin/files/download-selected', requireAdmin, async (req,res)=>{
+  let ids=[]; try{ids=JSON.parse(String(req.query.ids||'[]'));}catch(_){return res.status(400).json({error:'invalid_ids'});}
+  ids=[...new Set((Array.isArray(ids)?ids:[]).map(Number).filter(Number.isInteger))].slice(0,100); if(!ids.length)return res.status(400).json({error:'invalid_ids'});
+  const rows=[]; for(const id of ids){const f=await db.get(`SELECT id,client_id,name,stored,created_at FROM files WHERE id=$1`,[id]); if(!f)continue; if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'}); rows.push({...f,path:f.name});}
+  if(!rows.length)return res.status(404).json({error:'not_found'}); await sendZip(res,rows,'selected-files');
+});
+
+app.get('/api/admin/clients/:id/folders', requireAdmin, async (req,res)=>{
+  const cid=parseInt(req.params.id,10); if(!(await requirePermission(req,res,'view_files',cid)))return res.status(403).json({error:'permission_denied'});
+  const folders=await db.all(`WITH RECURSIVE folder_tree AS (
+       SELECT id,client_id,parent_id,name,sort_order,drive_id,name::text AS folder_path,ARRAY[sort_order,id]::int[] AS order_path
+       FROM folders WHERE client_id=$1 AND parent_id IS NULL
+       UNION ALL
+       SELECT f.id,f.client_id,f.parent_id,f.name,f.sort_order,f.drive_id,(ft.folder_path || ' / ' || f.name) AS folder_path,ft.order_path || ARRAY[f.sort_order,f.id]::int[]
+       FROM folders f JOIN folder_tree ft ON f.parent_id=ft.id WHERE f.client_id=$1
+     )
+     SELECT ft.id,ft.client_id,ft.parent_id,ft.name,ft.sort_order,ft.drive_id,ft.folder_path,COUNT(fi.id)::int AS file_count
+     FROM folder_tree ft LEFT JOIN files fi ON fi.folder_id=ft.id GROUP BY ft.id,ft.client_id,ft.parent_id,ft.name,ft.sort_order,ft.drive_id,ft.folder_path,ft.order_path
+     ORDER BY ft.order_path`,[cid]); res.json({folders});
+});
+app.post('/api/admin/clients/:id/folders', requireAdmin, async (req,res)=>{
+  const cid=parseInt(req.params.id,10); if(!(await requirePermission(req,res,'manage_folders',cid)))return res.status(403).json({error:'permission_denied'});
+  const name=U.sanitizeName(req.body?.name||'',120); const parentId=req.body?.parent_id?parseInt(req.body.parent_id,10):null; if(!name)return res.status(400).json({error:'invalid_data'});
+  let parentDrive=process.env.GOOGLE_DRIVE_FOLDER_ID; if(parentId){const p=await db.get(`SELECT drive_id FROM folders WHERE id=$1 AND client_id=$2`,[parentId,cid]);if(!p)return res.status(400).json({error:'invalid_parent'});parentDrive=p.drive_id;}
+  const existing=await db.get(`SELECT id FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 LIMIT 1`,[cid,parentId,name]);
+  if(existing)return res.status(409).json({error:'folder_exists'});
+  const drive=await createFolder(name,parentDrive);
+  try {
+    const r=await db.run(`INSERT INTO folders(client_id,parent_id,name,sort_order,drive_id) VALUES($1,$2,$3,(SELECT COALESCE(MAX(sort_order),0)+1 FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2),$4) RETURNING id`,[cid,parentId,name,drive.id]);
+    await audit(req,'folder_created','folder',r.rows[0].id,{client_id:cid,name});
+    res.json({ok:true,folder:{id:r.rows[0].id,name,parent_id:parentId,drive_id:drive.id,file_count:0}});
+  } catch(e) {
+    try { await deleteFile(drive.id); } catch(cleanErr) { console.error('[Drive] cleanup after folder insert failure:', cleanErr.message); }
+    if(e.code==='23505') return res.status(409).json({error:'folder_exists'});
+    throw e;
+  }
+});
+app.put('/api/admin/folders/reorder', requireAdmin, async (req,res)=>{
+  const items=Array.isArray(req.body?.items)?req.body.items:[];
+  if (!items.length) return res.json({ok:true});
+  const clean=[];
+  for(const x of items){
+    const id=Number(x.id), order=Number(x.sort_order);
+    if(!Number.isInteger(id) || id<=0 || !Number.isFinite(order)) return res.status(400).json({error:'invalid_id'});
+    const f=await db.get(`SELECT client_id,parent_id FROM folders WHERE id=$1`,[id]);
+    if(!f)return res.status(404).json({error:'not_found'});
+    if(!(await requirePermission(req,res,'manage_folders',f.client_id)))return res.status(403).json({error:'permission_denied'});
+    clean.push({id,order,parent_id:f.parent_id});
+  }
+  const parentKey=clean[0]?.parent_id ?? null;
+  if(clean.some(x => (x.parent_id ?? null) !== parentKey)) return res.status(400).json({error:'invalid_order'});
+  await db.transaction(async tx=>{ for(const x of clean) await tx.query(`UPDATE folders SET sort_order=$1,updated_at=NOW() WHERE id=$2`,[x.order,x.id]); });
+  await audit(req,'folders_reordered','folder',null,{items:clean.map(x=>({id:x.id,sort_order:x.order}))});
+  res.json({ok:true});
+});
+
+app.put('/api/admin/folders/:id', requireAdmin, async (req,res)=>{
+  const id=parseInt(req.params.id,10); const f=await db.get(`SELECT * FROM folders WHERE id=$1`,[id]); if(!f)return res.status(404).json({error:'not_found'}); if(!(await requirePermission(req,res,'manage_folders',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  const name=U.sanitizeName(req.body?.name||'',120);
+  if(!name)return res.status(400).json({error:'invalid_data'});
+  const duplicate=await db.get(`SELECT id FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 AND id<>$4 LIMIT 1`,[f.client_id,f.parent_id,name,id]);
+  if(duplicate)return res.status(409).json({error:'folder_exists'});
+  await renameFolder(f.drive_id,name);
+  try { await db.run(`UPDATE folders SET name=$1,updated_at=NOW() WHERE id=$2`,[name,id]); } catch(e) { if(e.code==='23505')return res.status(409).json({error:'folder_exists'}); throw e; }
+  await audit(req,'folder_renamed','folder',id,{name}); res.json({ok:true});
+});
+app.delete('/api/admin/folders/:id', requireAdmin, async (req,res)=>{
+  const id=parseInt(req.params.id,10);
+  const f=await db.get(`SELECT * FROM folders WHERE id=$1`,[id]);
+  if(!f)return res.status(404).json({error:'not_found'});
+  if(!(await requirePermission(req,res,'manage_folders',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  const child=await db.get(`SELECT id FROM folders WHERE parent_id=$1 LIMIT 1`,[id]);
+  const file=await db.get(`SELECT id FROM files WHERE folder_id=$1 LIMIT 1`,[id]);
+  if(child||file)return res.status(400).json({error:'folder_not_empty'});
+  try {
+    await deleteFile(f.drive_id);
+  } catch (e) {
+    console.error('[Drive] folder delete failed:', e.message);
+    return res.status(502).json({error:'folder_drive_delete_failed'});
+  }
+  await db.run(`DELETE FROM folders WHERE id=$1`,[id]);
+  await audit(req,'folder_deleted','folder',id,{client_id:f.client_id});
+  res.json({ok:true});
+});
+
+app.put('/api/admin/folders/:id/move', requireAdmin, async (req,res)=>{
+  const id=parseInt(req.params.id,10); const f=await db.get(`SELECT * FROM folders WHERE id=$1`,[id]); if(!f)return res.status(404).json({error:'not_found'}); if(!(await requirePermission(req,res,'manage_folders',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  const parentId=req.body?.parent_id?parseInt(req.body.parent_id,10):null; if(parentId===id)return res.status(400).json({error:'invalid_parent'});
+  if(parentId){const p=await db.get(`SELECT * FROM folders WHERE id=$1 AND client_id=$2`,[parentId,f.client_id]);if(!p)return res.status(400).json({error:'invalid_parent'}); let cursor=p; while(cursor?.parent_id){if(cursor.parent_id===id)return res.status(400).json({error:'invalid_parent'});cursor=await db.get(`SELECT id,parent_id FROM folders WHERE id=$1`,[cursor.parent_id]);}}
+  const duplicate=await db.get(`SELECT id FROM folders WHERE client_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 AND id<>$4 LIMIT 1`,[f.client_id,parentId,f.name,id]);
+  if(duplicate)return res.status(409).json({error:'folder_exists'});
+  let driveParent=process.env.GOOGLE_DRIVE_FOLDER_ID; if(parentId){driveParent=(await db.get(`SELECT drive_id FROM folders WHERE id=$1`,[parentId])).drive_id;}
+  await moveFolder(f.drive_id,driveParent);
+  await db.run(`UPDATE folders SET parent_id=$1,sort_order=(SELECT COALESCE(MAX(sort_order),0)+1 FROM folders WHERE client_id=$2 AND parent_id IS NOT DISTINCT FROM $1),updated_at=NOW() WHERE id=$3`,[parentId,f.client_id,id]); await audit(req,'folder_moved','folder',id,{parent_id:parentId}); res.json({ok:true});
+});
+app.post('/api/admin/inbox/discard-all', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'delete_files')))return res.status(403).json({error:'permission_denied'});
+  const rows=await db.all(`SELECT id,stored FROM files WHERE inbox=1`); for(const f of rows){try{await deleteFile(f.stored);}catch(e){console.error('[Drive] discard-all',e.message);}}
+  await db.run(`DELETE FROM files WHERE inbox=1`); await audit(req,'inbox_discard_all','inbox',null,{count:rows.length}); res.json({ok:true,count:rows.length});
+});
+
+/* -------------------------------- daily chat -------------------------------- */
+function todayPortalDate(){ return `((m.created_at AT TIME ZONE 'Africa/Cairo')::date = (NOW() AT TIME ZONE 'Africa/Cairo')::date)`; }
+app.get('/api/chat/:clientId', requireAuth, async (req,res)=>{
+  const cid=parseInt(req.params.clientId,10); if(req.user.role==='client' && cid!==req.user.id)return res.status(403).json({error:'forbidden'});
+  if(req.user.role==='admin' && !(await requirePermission(req,res,'chat',cid)))return res.status(403).json({error:'permission_denied'});
+  const rows=await db.all(`SELECT m.id,m.client_id,m.sender_id,m.sender_role,m.message,m.created_at,u.name AS sender_name,u.name_ar AS sender_name_ar FROM chat_messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.client_id=$1 AND ${todayPortalDate()} ORDER BY m.created_at ASC`,[cid]); res.json({messages:rows});
+});
+app.post('/api/chat/:clientId', requireAuth, async (req,res)=>{
+  const cid=parseInt(req.params.clientId,10); if(req.user.role==='client' && cid!==req.user.id)return res.status(403).json({error:'forbidden'}); if(req.user.role==='admin' && !(await requirePermission(req,res,'chat',cid)))return res.status(403).json({error:'permission_denied'});
+  const message=U.sanitizeName(req.body?.message||'',1000); if(!message)return res.status(400).json({error:'empty_message'});
+  const r=await db.run(`INSERT INTO chat_messages(client_id,sender_id,sender_role,message) VALUES($1,$2,$3,$4) RETURNING id,created_at`,[cid,req.user.id,req.user.role,message]); await audit(req,'chat_message','client',cid,{}); res.json({ok:true,message:{id:r.rows[0].id,created_at:r.rows[0].created_at}});
+});
+
+/* --------------------------- multi-company accounts --------------------------- */
+// Managed by admins who can manage clients. A non-owner admin only sees and links
+// companies inside their own client access.
+async function adminClientScope(req) {
+  if (await isOwner(db, req.user.id)) return null; // null = every client
+  const rows = await db.all(`SELECT client_id FROM admin_client_access WHERE admin_id=$1 AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW())`, [req.user.id]);
+  return new Set(rows.map((r) => r.client_id));
+}
+const inScope = (scope, ids) => !scope || ids.every((id) => scope.has(id));
+
+async function cleanCompanyIds(raw) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((x) => parseInt(x, 10)).filter((x) => x > 0))];
+  if (!ids.length) return [];
+  const rows = await db.all(`SELECT id FROM users WHERE role='client' AND id=ANY($1::int[])`, [ids]);
+  return rows.map((r) => r.id);
+}
+
+async function portfolioRow(id) {
+  return db.get(`SELECT id, name, name_ar, email, phone, active, must_change, created_at FROM users WHERE id=$1 AND role='portfolio'`, [id]);
+}
+async function portfolioLinks(id) {
+  return (await db.all(`SELECT client_id FROM portfolio_clients WHERE portfolio_id=$1`, [id])).map((r) => r.client_id);
+}
+async function setPortfolioLinks(id, clientIds) {
+  await db.run(`DELETE FROM portfolio_clients WHERE portfolio_id=$1`, [id]);
+  if (clientIds.length) await db.run(`INSERT INTO portfolio_clients(portfolio_id, client_id) SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING`, [id, clientIds]);
+}
+
+app.get('/api/admin/portfolios', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const scope = await adminClientScope(req);
+  const rows = await db.all(`SELECT id, name, name_ar, email, phone, active, must_change, created_at FROM users WHERE role='portfolio' ORDER BY name`);
+  const links = await db.all(`SELECT p.portfolio_id, u.id, u.name, u.name_ar, u.active FROM portfolio_clients p JOIN users u ON u.id=p.client_id ORDER BY u.name`);
+  const out = rows.map((r) => ({ ...r, companies: links.filter((l) => l.portfolio_id === r.id).map(({ portfolio_id, ...c }) => c) }))
+    .filter((r) => inScope(scope, r.companies.map((c) => c.id)));
+  res.json({ portfolios: out });
+});
+
+app.post('/api/admin/portfolios', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const { name, name_ar = '', email, phone, password, client_ids } = req.body || {};
+  const sName = U.sanitizeName(name, 120), sAr = U.sanitizeName(name_ar, 120);
+  const sEmail = String(email || '').trim().toLowerCase(), sPhone = U.normalizePhone(phone);
+  if (!sName || !U.validEmail(sEmail) || sPhone.length < 8) return res.status(400).json({ error: 'invalid_client_data' });
+  const ids = await cleanCompanyIds(client_ids);
+  if (!ids.length) return res.status(400).json({ error: 'pick_companies' });
+  if (!inScope(await adminClientScope(req), ids)) return res.status(403).json({ error: 'permission_denied' });
+  const dup = await db.get(`SELECT id FROM users WHERE lower(email)=$1 OR phone=$2`, [sEmail, sPhone]);
+  if (dup) return res.status(409).json({ error: 'email_or_phone_exists' });
+  if (password && String(password).length < 8) return res.status(400).json({ error: 'weak_password' });
+  const tempPw = password ? String(password) : sPhone;
+  const r = await db.run(`INSERT INTO users (role, name, name_ar, email, phone, password_hash, must_change, active) VALUES ('portfolio',$1,$2,$3,$4,$5,1,1) RETURNING id`, [sName, sAr, sEmail, sPhone, bcrypt.hashSync(tempPw, 10)]);
+  const id = r.rows[0].id;
+  await setPortfolioLinks(id, ids);
+  await audit(req, 'portfolio_created', 'portfolio', id, { companies: ids });
+  res.json({ ok: true, id, initial_password: tempPw, used_phone_as_password: !password });
+});
+
+app.put('/api/admin/portfolios/:id', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const p = await portfolioRow(id); if (!p) return res.status(404).json({ error: 'not_found' });
+  const scope = await adminClientScope(req);
+  if (!inScope(scope, await portfolioLinks(id))) return res.status(403).json({ error: 'permission_denied' });
+  const b = req.body || {};
+  const sName = b.name !== undefined ? U.sanitizeName(b.name, 120) : p.name;
+  const sAr = b.name_ar !== undefined ? U.sanitizeName(b.name_ar, 120) : p.name_ar;
+  const sEmail = b.email !== undefined ? String(b.email).trim().toLowerCase() : p.email;
+  const sPhone = b.phone !== undefined ? U.normalizePhone(b.phone) : p.phone;
+  const sActive = b.active !== undefined ? (b.active ? 1 : 0) : p.active;
+  if (!sName || !U.validEmail(sEmail) || sPhone.length < 8) return res.status(400).json({ error: 'invalid_data' });
+  const dup = await db.get(`SELECT id FROM users WHERE (lower(email)=$1 OR phone=$2) AND id<>$3`, [sEmail, sPhone, id]);
+  if (dup) return res.status(409).json({ error: 'email_or_phone_exists' });
+  let ids = null;
+  if (b.client_ids !== undefined) {
+    ids = await cleanCompanyIds(b.client_ids);
+    if (!ids.length) return res.status(400).json({ error: 'pick_companies' });
+    if (!inScope(scope, ids)) return res.status(403).json({ error: 'permission_denied' });
+  }
+  if (b.password && String(b.password).length < 8) return res.status(400).json({ error: 'weak_password' });
+  await db.run(`UPDATE users SET name=$1, name_ar=$2, email=$3, phone=$4, active=$5 WHERE id=$6`, [sName, sAr, sEmail, sPhone, sActive, id]);
+  if (b.password) await db.run(`UPDATE users SET password_hash=$1, must_change=1 WHERE id=$2`, [bcrypt.hashSync(String(b.password), 10), id]);
+  if (ids) await setPortfolioLinks(id, ids);
+  await audit(req, 'portfolio_updated', 'portfolio', id, ids ? { companies: ids } : {});
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/portfolios/:id/reset', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const p = await portfolioRow(id); if (!p) return res.status(404).json({ error: 'not_found' });
+  if (!inScope(await adminClientScope(req), await portfolioLinks(id))) return res.status(403).json({ error: 'permission_denied' });
+  await db.run(`UPDATE users SET password_hash=$1, must_change=1 WHERE id=$2`, [bcrypt.hashSync(p.phone, 10), id]);
+  await audit(req, 'portfolio_password_reset', 'portfolio', id, {});
+  res.json({ ok: true, initial_password: p.phone });
+});
+
+app.delete('/api/admin/portfolios/:id', requireAdmin, async (req, res) => {
+  if (!(await requirePermission(req, res, 'manage_clients'))) return res.status(403).json({ error: 'permission_denied' });
+  const id = parseInt(req.params.id, 10);
+  const p = await portfolioRow(id); if (!p) return res.status(404).json({ error: 'not_found' });
+  if (!inScope(await adminClientScope(req), await portfolioLinks(id))) return res.status(403).json({ error: 'permission_denied' });
+  // Removes only the combined login; the companies and their own logins stay untouched.
+  await db.run(`DELETE FROM users WHERE id=$1 AND role='portfolio'`, [id]);
+  await audit(req, 'portfolio_deleted', 'portfolio', id, {});
+  res.json({ ok: true });
+});
+
+/* ------------------------------ messages inbox ------------------------------ */
+// Full message history for the office, unlike the client's view which resets daily.
+// Scoped to the clients this admin may chat with.
+async function chatScope(req) {
+  if (!(await requirePermission(req, null, 'chat'))) return null;
+  if (await isOwner(db, req.user.id)) return { sql: '', params: [] };
+  return { sql: `AND m.client_id IN (SELECT client_id FROM admin_client_access WHERE admin_id=$1 AND starts_at <= NOW() AND (expires_at IS NULL OR expires_at > NOW()))`, params: [req.user.id] };
+}
+
+app.get('/api/admin/messages/threads', requireAdmin, async (req, res) => {
+  const scope = await chatScope(req); if (!scope) return res.status(403).json({ error: 'permission_denied' });
+  const threads = await db.all(`
+    SELECT u.id AS client_id, u.name, u.name_ar, u.email, u.phone,
+           last.message AS last_message, last.sender_role AS last_sender_role, last.created_at AS last_at,
+           (SELECT COUNT(*)::int FROM chat_messages x WHERE x.client_id=u.id AND x.sender_role='client' AND x.read_at IS NULL) AS unread
+    FROM (SELECT DISTINCT m.client_id FROM chat_messages m WHERE TRUE ${scope.sql}) c
+    JOIN users u ON u.id=c.client_id
+    CROSS JOIN LATERAL (SELECT message, sender_role, created_at FROM chat_messages WHERE client_id=u.id ORDER BY created_at DESC, id DESC LIMIT 1) last
+    ORDER BY last.created_at DESC`, scope.params);
+  res.json({ threads });
+});
+
+// Lightweight poll for the badge and new-message notifications.
+app.get('/api/admin/messages/poll', requireAdmin, async (req, res) => {
+  const scope = await chatScope(req); if (!scope) return res.json({ unread: 0, latest_id: 0, new_messages: [] });
+  const after = Math.max(0, parseInt(req.query.after, 10) || 0);
+  const totals = await db.get(`SELECT COUNT(*) FILTER (WHERE m.read_at IS NULL)::int AS unread, COALESCE(MAX(m.id),0)::bigint AS latest_id FROM chat_messages m WHERE m.sender_role='client' ${scope.sql}`, scope.params);
+  const fresh = after ? await db.all(`SELECT m.id, m.client_id, m.message, m.created_at, u.name, u.name_ar FROM chat_messages m JOIN users u ON u.id=m.client_id WHERE m.sender_role='client' AND m.id > $${scope.params.length + 1} ${scope.sql} ORDER BY m.id ASC LIMIT 20`, [...scope.params, after]) : [];
+  res.json({ unread: totals.unread, latest_id: Number(totals.latest_id), new_messages: fresh });
+});
+
+app.get('/api/admin/messages/:clientId', requireAdmin, async (req, res) => {
+  const cid = parseInt(req.params.clientId, 10);
+  if (!(await requirePermission(req, res, 'chat', cid))) return res.status(403).json({ error: 'permission_denied' });
+  const client = await db.get(`SELECT id, name, name_ar, email, phone FROM users WHERE id=$1 AND role='client'`, [cid]);
+  if (!client) return res.status(404).json({ error: 'not_found' });
+  const rows = await db.all(`SELECT * FROM (SELECT m.id, m.sender_role, m.message, m.created_at, m.read_at, u.name AS sender_name, u.name_ar AS sender_name_ar FROM chat_messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.client_id=$1 ORDER BY m.created_at DESC, m.id DESC LIMIT 300) r ORDER BY created_at ASC, id ASC`, [cid]);
+  await db.run(`UPDATE chat_messages SET read_at=NOW() WHERE client_id=$1 AND sender_role='client' AND read_at IS NULL`, [cid]);
+  res.json({ client, messages: rows });
+});
+
+/* ------------------------------- client groups -------------------------------- */
+app.get('/api/admin/client-groups', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'settings')) && !(await requirePermission(req,res,'manage_groups')))return res.status(403).json({error:'permission_denied'});
+  const groups=await db.all(`SELECT g.id,g.name,g.sort_order,COUNT(u.id)::int AS client_count FROM client_groups g LEFT JOIN users u ON u.group_id=g.id AND u.role='client' GROUP BY g.id ORDER BY g.sort_order,g.name`);
+  for(const g of groups){ g.client_ids=(await db.all(`SELECT id FROM users WHERE group_id=$1 AND role='client'`,[g.id])).map(r=>r.id); }
+  res.json({groups});
+});
+app.post('/api/admin/client-groups', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'settings')) && !(await requirePermission(req,res,'manage_groups')))return res.status(403).json({error:'permission_denied'});
+  const name=U.sanitizeName(req.body?.name||'',120); if(!name)return res.status(400).json({error:'invalid_data'});
+  const clientIds=[...new Set((Array.isArray(req.body?.client_ids)?req.body.client_ids:[]).map(Number).filter(Number.isInteger))];
+  try {
+    const r=await db.run(`INSERT INTO client_groups(name) VALUES($1) RETURNING id`,[name]);
+    const id=r.rows[0].id;
+    if(clientIds.length) await db.run(`UPDATE users SET group_id=$1 WHERE id=ANY($2::int[]) AND role='client'`,[id,clientIds]);
+    await audit(req,'client_group_created','client_group',id,{name,client_ids:clientIds});
+    res.json({ok:true,id});
+  } catch(e){ if(e.code==='23505')return res.status(409).json({error:'group_exists'}); throw e; }
+});
+app.put('/api/admin/client-groups/:id', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'settings')) && !(await requirePermission(req,res,'manage_groups')))return res.status(403).json({error:'permission_denied'});
+  const id=parseInt(req.params.id,10); const g=await db.get(`SELECT id FROM client_groups WHERE id=$1`,[id]); if(!g)return res.status(404).json({error:'not_found'});
+  const name=req.body?.name!==undefined?U.sanitizeName(req.body.name,120):undefined;
+  if(name!==undefined && !name)return res.status(400).json({error:'invalid_data'});
+  try {
+    if(name!==undefined) await db.run(`UPDATE client_groups SET name=$1 WHERE id=$2`,[name,id]);
+    if(Array.isArray(req.body?.client_ids)){
+      const clientIds=[...new Set(req.body.client_ids.map(Number).filter(Number.isInteger))];
+      await db.transaction(async ({query})=>{
+        await query(`UPDATE users SET group_id=NULL WHERE group_id=$1`,[id]);
+        if(clientIds.length) await query(`UPDATE users SET group_id=$1 WHERE id=ANY($2::int[]) AND role='client'`,[id,clientIds]);
+      });
+    }
+    await audit(req,'client_group_updated','client_group',id,{}); res.json({ok:true});
+  } catch(e){ if(e.code==='23505')return res.status(409).json({error:'group_exists'}); throw e; }
+});
+app.delete('/api/admin/client-groups/:id', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'settings')) && !(await requirePermission(req,res,'manage_groups')))return res.status(403).json({error:'permission_denied'});
+  const id=parseInt(req.params.id,10); const g=await db.get(`SELECT id FROM client_groups WHERE id=$1`,[id]); if(!g)return res.status(404).json({error:'not_found'});
+  await db.run(`DELETE FROM client_groups WHERE id=$1`,[id]);
+  await audit(req,'client_group_deleted','client_group',id,{}); res.json({ok:true});
+});
+
+/* ------------------------------ portal settings ------------------------------ */
+app.get('/api/settings', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'settings')))return res.status(403).json({error:'permission_denied'}); const rows=await db.all(`SELECT key,value,updated_at FROM portal_settings WHERE key LIKE 'brand.%' ORDER BY key`); res.json({settings:Object.fromEntries(rows.map(r=>[r.key,r.value]))});
+});
+app.put('/api/settings', requireAdmin, async (req,res)=>{
+  if(!(await requirePermission(req,res,'settings')))return res.status(403).json({error:'permission_denied'}); const allowed=['brand.name_en','brand.name_ar','brand.tagline_en','brand.tagline_ar'];
+  for(const key of allowed){if(req.body && req.body[key]!==undefined){const value=U.sanitizeName(String(req.body[key]),200);await db.run(`INSERT INTO portal_settings(key,value,updated_by) VALUES($1,$2,$3) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=NOW()`,[key,value,req.user.id]);}}
+  await audit(req,'settings_updated','settings',null,{keys:allowed.filter(k=>req.body&&req.body[k]!==undefined)}); res.json({ok:true});
+});
+
+/* -------------------------------- file notes -------------------------------- */
+app.get('/api/admin/files/:id/notes', requireAdmin, async (req,res)=>{
+  const id=Number(req.params.id);
+  const f=await db.get(`SELECT id,client_id,name FROM files WHERE id=$1`,[id]);
+  if(!f)return res.status(404).json({error:'not_found'});
+  if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  const notes=await db.all(`
+    SELECT n.id,n.file_id,n.note,n.created_at,n.author_id,u.name AS author_name,
+           EXISTS(SELECT 1 FROM file_note_reads r WHERE r.note_id=n.id AND r.admin_id=$2) AS is_read
+    FROM file_notes n LEFT JOIN users u ON u.id=n.author_id
+    WHERE n.file_id=$1 ORDER BY n.created_at ASC
+  `,[id,req.user.id]);
+  await db.run(`INSERT INTO file_note_reads(note_id,admin_id) SELECT n.id,$2 FROM file_notes n WHERE n.file_id=$1 ON CONFLICT(note_id,admin_id) DO NOTHING`,[id,req.user.id]);
+  res.json({file:f,notes});
+});
+
+app.post('/api/admin/files/:id/notes', requireAdmin, async (req,res)=>{
+  const id=Number(req.params.id);
+  const f=await db.get(`SELECT id,client_id,name FROM files WHERE id=$1`,[id]);
+  if(!f)return res.status(404).json({error:'not_found'});
+  if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  const note=String(req.body?.note||'').trim().slice(0,2000);
+  if(!note)return res.status(400).json({error:'empty_note'});
+  const r=await db.run(`INSERT INTO file_notes(file_id,author_id,note) VALUES($1,$2,$3) RETURNING id,created_at`,[id,req.user.id,note]);
+  await audit(req,'file_note_created','file',id,{});
+  res.json({ok:true,note:{id:r.rows[0].id,created_at:r.rows[0].created_at}});
+});
+
+app.delete('/api/admin/files/:id/notes/:noteId', requireAdmin, async (req,res)=>{
+  const id=Number(req.params.id), noteId=Number(req.params.noteId);
+  if(!Number.isInteger(noteId) || noteId<=0) return res.status(400).json({error:'invalid_id'});
+  const f=await db.get(`SELECT id,client_id FROM files WHERE id=$1`,[id]);
+  if(!f)return res.status(404).json({error:'not_found'});
+  if(!(await requirePermission(req,res,'view_files',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  if(!(await requirePermission(req,res,'delete_notes',f.client_id)))return res.status(403).json({error:'permission_denied'});
+  const r=await db.run(`DELETE FROM file_notes WHERE id=$1 AND file_id=$2`,[noteId,id]);
+  if(!r.rowCount)return res.status(404).json({error:'not_found'});
+  await audit(req,'file_note_deleted','file',id,{note_id:noteId});
+  res.json({ok:true});
+});
+
+/* --------------------------------- download ---------------------------------- */
+app.get('/api/file/:id/download', async (req, res) => {
+  const f = await db.get(`SELECT * FROM files WHERE id=$1`, [req.params.id]);
+  if (!f) return res.status(404).json({ error: 'not_found' });
+
+  const u = req.user;
+  const allowed =
+    u && ((u.role === 'admin' && await can(db, u, 'view_files', f.client_id)) || (u.role === 'client' && ((f.inbox === 0 && f.client_id === u.id) || f.sender_id === u.id)));
+
+  if (!allowed) return res.status(403).json({ error: 'not_allowed' });
+
+  const wantsInline = req.query.disposition === 'inline' && PREVIEWABLE_MIMES.has(String(f.mime || '').toLowerCase());
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // The site-wide X-Frame-Options:DENY (set above for every response) also blocks
+  // our own preview <iframe> from loading a PDF here. Relax it to same-origin only,
+  // and only for an actual inline preview response — plain downloads keep the default.
+  if (wantsInline) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  await downloadFile(f.stored, res, f.name, f.mime, wantsInline ? 'inline' : 'attachment');
+});
+
+/* -------------------------------- OAuth2 Callbacks --------------------------- */
+// Connecting Drive decides where every future upload is stored, so only the owner
+// may do it, and the callback must carry the state issued to this owner's session.
+const DRIVE_TOKEN_KEY = 'google.refresh_token';
+const OWNER_ONLY_DRIVE_MSG ='Only the portal owner can connect Google Drive. Log in as the owner and try again.';
+
+// Google requires an absolute URL; fall back to this server's own callback when the
+// configured value isn't one. Google still only accepts URIs registered for the client.
+function driveRedirectUri(req) {
+  const configured = String(process.env.GOOGLE_REDIRECT_URI || '').trim();
+  if (/^https?:\/\//i.test(configured)) return configured;
+  return `${req.protocol}://${req.get('host')}/auth/google/callback`;
+}
+
+app.get('/auth/google/connect', async (req, res) => {
+  if (!req.user || req.user.role !== 'admin' || !(await isOwner(db, req.user.id))) return res.status(403).send(OWNER_ONLY_DRIVE_MSG);
+  req.session.oauthState = crypto.randomBytes(24).toString('hex');
+  req.session.oauthRedirect = driveRedirectUri(req);
+  res.redirect(getAuthUrl(req.session.oauthState, req.session.oauthRedirect));
+});
+
+app.get('/auth/google/callback', async (req, res) => {
+  if (!req.user || req.user.role !== 'admin' || !(await isOwner(db, req.user.id))) return res.status(403).send(OWNER_ONLY_DRIVE_MSG);
+  const expected = req.session.oauthState;
+  const redirectUri = req.session.oauthRedirect;
+  req.session.oauthState = null;
+  req.session.oauthRedirect = null;
+  if (!expected || req.query.state !== expected) return res.status(400).send('This Google Drive connection link is invalid or expired. Start again from /auth/google/connect.');
+  const code = req.query.code;
+  if (!code) return res.status(400).send('Missing authorization code');
+  try {
+    const tokens = await getTokens(code, redirectUri);
+    const refreshToken = tokens.refresh_token;
+    if (!refreshToken) {
+      return res.status(400).send(`<div style="font-family:sans-serif;max-width:560px;margin:50px auto;line-height:1.5;">Google did not return a new token. Remove this app's access at myaccount.google.com/permissions, then open /auth/google/connect again.</div>`);
+    }
+    // Stored in the database so it survives restarts; env vars can't be changed from here.
+    await db.run(`INSERT INTO portal_settings(key,value,updated_by) VALUES($1,$2,$3) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=NOW()`, [DRIVE_TOKEN_KEY, refreshToken, req.user.id]);
+    process.env.GOOGLE_REFRESH_TOKEN = refreshToken;
+    await audit(req, 'google_drive_connected', 'settings', null, {});
+    res.send(`
+      <div style="font-family:sans-serif;max-width:560px;margin:50px auto;padding:24px;border:1px solid #e0e0e0;border-radius:8px;text-align:center;">
+        <h2 style="color:#10b981;margin-bottom:10px;">✓ Google Drive Connected!</h2>
+        <p style="color:#4b5563;line-height:1.5;">Uploads will now be stored in your Google Drive folder. The connection is saved and stays active after restarts.</p>
+        <a href="/admin" style="display:inline-block;margin-top:15px;padding:10px 20px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Return to Admin Panel</a>
+      </div>
+    `);
+  } catch (err) {
+    res.status(500).send('OAuth Error: ' + err.message);
+  }
+});
+
+/* -------------------------------- static & page routes ----------------------- */
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+app.get('/client', (req, res) => res.sendFile(path.join(__dirname, 'public', 'client.html')));
+app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+
+app.use('/api', (req, res) => res.status(404).json({ error: 'not_found' }));
+
+app.use((req, res) => res.status(404).sendFile(path.join(__dirname, 'public', '404.html')));
+
+function driveErrorCode(err) {
+  const msg = String((err && err.message) || '');
+  const googleErr = err && err.response && err.response.data && err.response.data.error;
+  if (/GOOGLE_REFRESH_TOKEN|GOOGLE_DRIVE_FOLDER_ID/.test(msg) || ['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(googleErr || msg)) return 'drive_auth_failed';
+  if (err && err.config && String(err.config.url || '').includes('googleapis.com')) return 'drive_error';
+  return null;
+}
+
+app.use((err, req, res, next) => {
+  const driveCode = driveErrorCode(err);
+  console.error(driveCode ? `[drive] ${driveCode} on ${req.method} ${req.path}: ${err.message}` : err);
+  if (res.headersSent) return next(err);
+  if (driveCode) return res.status(driveCode === 'drive_auth_failed' ? 503 : 502).json({ error: driveCode });
+  res.status(500).json({ error: 'server_error' });
+});
+
+/* -------------------------------- start -------------------------------------- */
+async function startServer() {
+  await initDb();
+  await bootstrapAdmin();
+  // A token saved by reconnecting from the portal is newer than the one in the env.
+  const saved = await db.get(`SELECT value FROM portal_settings WHERE key=$1`, [DRIVE_TOKEN_KEY]);
+  if (saved && saved.value) process.env.GOOGLE_REFRESH_TOKEN = saved.value;
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Consulting Office Portal running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
+
+// Exit so the host restarts us, instead of idling with no port bound.
+startServer().catch((err) => {
+  console.error('[boot] Failed to start:', err);
+  process.exit(1);
+});

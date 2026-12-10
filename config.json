@@ -1,0 +1,18 @@
+{
+  "brand": {
+    "name_en": "Consulting Office",
+    "name_ar": "المكتب الاستشاري",
+    "tagline_en": "Accounting, Auditing and Taxation",
+    "tagline_ar": "للمحاسبة والمراجعة والضرائب"
+  },
+  "admin": {
+    "name": "Aisha saeed",
+    "name_ar": "عائشة سعيد",
+    "email": "aisha123@gmail.com",
+    "phone": "01016655997",
+    "password": "aisha123"
+  },
+  "server": {
+    "port": 3000
+  }
+}

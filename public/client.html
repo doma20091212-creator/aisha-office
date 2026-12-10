@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#FFFFFF">
+<title>My documents — Consulting Office</title>
+<link rel="icon" type="image/png" href="/assets/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Inter:wght@400;500;600;700;800&family=Cairo:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="client-body">
+  <div class="page-loader" id="pageLoader" role="status" aria-live="polite" aria-label="Loading">
+    <div class="loader-card">
+      <div class="loader-mark" aria-hidden="true"><span></span></div>
+      <div class="loader-title" data-i18n="loading">Loading</div>
+      <div class="loader-sub" data-i18n="please_wait">Please wait</div>
+    </div>
+  </div>
+  <div class="process-loader" id="processLoader" role="status" aria-live="polite" aria-label="Processing" aria-hidden="true">
+    <div class="process-card">
+      <div class="spinner" aria-hidden="true"></div>
+      <div>
+        <div class="process-title" id="processLoaderText">Processing</div>
+        <div class="process-sub" data-i18n="please_wait">Please wait</div>
+      </div>
+    </div>
+  </div>
+
+  <header class="cli-top">
+    <div class="cli-brand">
+      <img src="/assets/logo.png" alt="" class="cli-logo">
+      <div>
+        <div class="cli-name" id="brandName">Consulting Office</div>
+        <div class="cli-tag" id="brandTag"></div>
+      </div>
+    </div>
+    <div class="cli-actions">
+      <button class="company-switch" id="companySwitch" type="button" hidden>
+        <span class="cs-mono" id="csMono" aria-hidden="true"></span>
+        <span class="cs-text"><small data-i18n="switch_company">Switch company</small><b id="csName"></b></span>
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7 10l5 5 5-5H7Z"/></svg>
+      </button>
+      <button class="btn ghost sm" id="langBtn"><span id="langBtnText">العربية</span></button>
+      <button class="btn ghost sm" id="pwBtn" data-i18n="change_password">Change password</button>
+      <button class="btn ghost sm" id="logoutBtn" data-i18n="logout">Log out</button>
+    </div>
+  </header>
+
+  <main class="cli-main">
+    <section class="cli-hero card">
+      <div>
+        <h1><span data-i18n="welcome">Welcome</span>, <span id="meName">—</span></h1>
+        <p class="pf-viewing muted" id="pfViewing" hidden></p>
+        <p class="muted" data-i18n="cli_hint">Your private folder — only you and the office can see these files.</p>
+      </div>
+      <div class="cli-stats">
+        <div class="chipbox"><b id="stCount">0</b><span data-i18n="documents">documents</span></div>
+      </div>
+    </section>
+
+    <div class="cli-grid">
+      <section class="card sec">
+        <div class="sec-head">
+          <h2 data-i18n="my_files">My files</h2>
+          <div class="sec-tools">
+            <div class="search small"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z"/></svg><input id="mySearch" class="input plain" data-i18n-ph="search_my_files" placeholder="Search all your files and folders…" autocomplete="off"></div>
+          </div>
+        </div>
+        <div class="folder-chips" id="myFolderChips"></div><div class="selection-inline" id="clientSelectAllWrap"><label><input type="checkbox" id="selectAllClientItems"> <span data-i18n="select_all">Select all</span></label></div>
+        <div id="clientSelectionBar" class="selection-bar" hidden></div><div id="myFiles" class="filelist"></div>
+        <div class="empty" id="myEmpty" hidden></div>
+      </section>
+
+      <aside class="card sec">
+        <div class="sec-head"><h2 data-i18n="send_title">Send documents to the office</h2></div>
+        <div class="dropzone" id="sendDrop" tabindex="0">
+          <svg viewBox="0 0 24 24" width="26" height="26"><path fill="currentColor" d="M12 3 6.5 8.5 7.9 9.9 11 6.8V16h2V6.8l3.1 3.1 1.4-1.4L12 3ZM5 18v3h14v-3h-2v1H7v-1H5Z"/></svg>
+          <p class="dz-big" data-i18n="drop_here">Drop files here or click to browse</p>
+          <p class="muted" data-i18n="drop_hint">PDF, scans, Excel, Word, images, archives — up to 25 MB each</p>
+          <input type="file" id="sendInput" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.txt,.rtf,.odt,.ods,.ppt,.pptx,.zip,.rar,.7z,.jpg,.jpeg,.png,.webp,.gif,.heic,.tif,.tiff">
+        </div>
+        <ul class="pendlist" id="pendList"></ul>
+        <label class="field">
+          <span data-i18n="note">Note for the accountant (optional)</span>
+          <textarea class="input" id="sendNote" rows="3" maxlength="500" data-i18n-ph="note_ph" placeholder="e.g. September invoices, please file them under Tax 2026"></textarea>
+        </label>
+        <button class="btn primary block" id="sendBtn" disabled><span data-i18n="send_to_office">Send to the office</span></button>
+
+        <div class="sec-sub"><h3 data-i18n="sent_title">Sent items</h3><ul class="sentlist" id="sentList"></ul></div>
+      </aside>
+    </div>
+
+    <section class="card sec" style="margin-top:16px">
+      <div class="sec-head"><div><h2 data-i18n="daily_chat">Daily chat</h2><p class="muted" data-i18n="chat_resets">This chat automatically starts fresh each day.</p></div></div>
+      <div id="chatList" style="max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
+      <div style="display:flex;gap:8px"><input class="input" id="chatInput" maxlength="1000" data-i18n-ph="write_message" placeholder="Write a message…"><button class="btn primary" id="chatSend" data-i18n="send">Send</button></div>
+    </section>
+  </main>
+
+  <div class="toasts" id="toasts"></div>
+
+  <script src="/js/vendor/motion.js"></script>
+  <script src="/js/i18n.js"></script>
+  <script src="/js/common.js"></script>
+  <script src="/js/motion-effects.js"></script>
+  <script src="/js/portfolio.js"></script>
+  <script src="/js/client.js"></script>
+</body>
+</html>
