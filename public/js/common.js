@@ -5,15 +5,6 @@
   const Motion = window.Motion;
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  /* ---------------- animated scrollbar: dance while actively scrolling ------- */
-  if (!reduceMotion) {
-    let scrollDanceTimer;
-    document.addEventListener('scroll', () => {
-      document.documentElement.classList.add('is-scrolling');
-      clearTimeout(scrollDanceTimer);
-      scrollDanceTimer = setTimeout(() => document.documentElement.classList.remove('is-scrolling'), 650);
-    }, { capture: true, passive: true });
-  }
 
   /* ---------------- HTML escaping (filenames/names are user input) ---------- */
   function esc(s) {
@@ -30,6 +21,7 @@
   let busyCount = 0;
   let busyTimer = null;
   function setBusy(on, message) {
+    if (window.Notify) window.Notify.busy(on);
     const el = document.getElementById('processLoader');
     const text = document.getElementById('processLoaderText');
     if (!el) return;
@@ -65,6 +57,7 @@
     const showBusy = opts.busy !== false;
     if (showBusy) setBusy(true, opts.loadingMessage || t('processing'));
     const init = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+    if (window.Notify && opts.body instanceof FormData) window.Notify.ask();
     if (opts.csrf !== false) init.headers['x-csrf-token'] = APP.csrf || '';
     if (opts.body !== undefined && !(opts.body instanceof FormData)) {
       init.headers['Content-Type'] = 'application/json';
@@ -159,8 +152,175 @@
     });
   }
 
+  /* ------------------------------ report printing ------------------------------ */
+  // Every printed report asks which language to print in, redraws itself in that
+  // language, prints, then goes back to the page's own language.
+  // In the office pages the same window also sends the report on WhatsApp, to the
+  // taxpayer, the employee or both. opts.client = the taxpayer the report is about;
+  // opts.staffOnly = it must not be sent to a taxpayer.
+  function printReport(redraw, done, opts = {}) {
+    const I = window.I18N, pageLang = I.lang;
+    const last = localStorage.getItem('aso_report_lang') || pageLang;
+    const office = document.body.classList.contains('app-body');
+    let pick = null, wa = null;
+    const { box } = openModal(`<h2>${esc(t('rp_lang_title'))}</h2><p class="sub">${esc(t('rp_lang_hint'))}</p>
+      <div class="modal-foot rp-lang">${['ar', 'en'].map((l) => `<button type="button" class="btn ${l === last ? 'primary' : 'ghost'}" data-l="${l}" lang="${l}">${l === 'ar' ? 'العربية' : 'English'}</button>`).join('')}</div>
+      ${office ? `<div class="rp-wa"><p class="sub">${esc(t('wa_or_send'))}</p><div class="modal-foot rp-wa-btns">${(opts.staffOnly ? ['u'] : ['c', 'u', 'cu']).map((m) => `<button type="button" class="btn ghost wa-btn" data-w="${m}">${icon('phone')} ${esc(t('wa_to_' + m))}</button>`).join('')}</div></div>` : ''}`,
+    { onClose: () => (pick ? go(pick) : wa ? waSend(wa) : null) });
+    box.querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => { pick = b.dataset.l; closeModal(); }));
+    box.querySelectorAll('[data-w]').forEach((b) => (b.onclick = () => { wa = b.dataset.w; closeModal(); }));
+
+    async function go(l, then) {
+      localStorage.setItem('aso_report_lang', l);
+      let title = '';
+      const back = async () => {
+        window.removeEventListener('afterprint', back);
+        if (I.lang !== pageLang) {
+          I.use(pageLang);
+          // the whole page, not just the report: switching the language rewrote every label on it
+          try { if (window.__onLangChange) window.__onLangChange(); else if (redraw) await redraw(); } catch { /* the report reports its own errors */ }
+        }
+        if (done) done();
+        if (then) then(title);
+      };
+      if (l !== pageLang) I.use(l);
+      try { if (redraw) await redraw(); } catch (e) { errToast(e); return back(); }
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      title = reportTitle();
+      window.addEventListener('afterprint', back);
+      window.print();
+    }
+
+    // The report drawn in language l, copied as it would print, then the page goes back to its own language.
+    async function snap(l) {
+      localStorage.setItem('aso_report_lang', l);
+      let out = null;
+      if (l !== pageLang) I.use(l);
+      try {
+        if (redraw) await redraw();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        window.dispatchEvent(new Event('beforeprint'));     // the office letterhead goes on the printed tabs
+        const title = reportTitle();
+        // the message goes in the report's language
+        out = { lang: l, title, html: reportSnapshot(), msg: [t('wa_msg', { title }), t('wa_msg_link')] };
+      } catch (e) { errToast(e); }
+      if (I.lang !== pageLang) {
+        I.use(pageLang);
+        try { if (window.__onLangChange) window.__onLangChange(); else if (redraw) await redraw(); } catch { /* the report reports its own errors */ }
+      }
+      if (done) done();
+      return out;
+    }
+
+    // 1) who and which language  2) the report is uploaded  3) each WhatsApp chat opens with its link
+    // Without the upload (no connection, too big): print → «Save as PDF» and drop the file in the chat.
+    async function waSend(mode) {
+      let list;
+      try { list = await recipients(); } catch (e) { return errToast(e); }
+      const nm = (p) => (I.lang === 'ar' ? p.name_ar || p.name : p.name || p.name_ar) || '';
+      const find = (arr, v) => { const n = String(v || '').trim(); return n ? arr.find((p) => p.name === n || p.name_ar === n || nm(p) === n) : null; };
+      const saved = JSON.parse(localStorage.getItem('aso_wa_last') || '{}');
+      const c0 = (opts.client && list.clients.find((c) => c.id === Number(opts.client))) || list.clients.find((c) => c.id === saved.c) || null;
+      const u0 = (c0 && mode === 'cu' && list.staff.find((u) => u.id === c0.accountant_id)) || list.staff.find((u) => u.id === saved.u) || null;
+      let lang = last;
+      const field = (k, arr, p0) => `<div class="wa-row"><label class="field"><span>${esc(t('wa_' + k))}</span><input class="input" id="wa_${k}" list="wa_${k}_l" autocomplete="off" value="${esc(p0 ? nm(p0) : '')}">
+          <datalist id="wa_${k}_l">${arr.map((p) => `<option value="${esc(nm(p))}">`).join('')}</datalist></label>
+        <label class="field"><span>${esc(t('wa_number'))}</span><input class="input" id="wa_${k}_ph" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx" value="${esc(p0 ? p0.phone || '' : '')}"><small class="wa-warn" id="wa_${k}_w" hidden>${esc(t('wa_bad_number'))}</small></label></div>`;
+      const { box: b2 } = openModal(`<h2>${icon('phone')} ${esc(t('wa_title_' + mode))}</h2>
+        <div class="modal-foot rp-lang wa-lang">${['ar', 'en'].map((l) => `<button type="button" class="btn ${l === lang ? 'primary' : 'ghost'}" data-l="${l}" lang="${l}">${l === 'ar' ? 'العربية' : 'English'}</button>`).join('')}</div>
+        ${mode !== 'u' ? field('client', list.clients, c0) : ''}${mode !== 'c' ? field('staff', list.staff, u0) : ''}
+        <p class="wa-steps">${esc(t('wa_link_hint'))}</p>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-x="no">${esc(t('cancel'))}</button><button type="button" class="btn primary" data-x="go">${esc(t('wa_next'))}</button></div>`);
+      const $ = (id) => b2.querySelector('#' + id);
+      b2.querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => {
+        lang = b.dataset.l; b2.querySelectorAll('[data-l]').forEach((x) => { x.classList.toggle('primary', x === b); x.classList.toggle('ghost', x !== b); });
+      }));
+      // a number WhatsApp would refuse is marked under its box as soon as it shows
+      const warn = (k) => { const i = $('wa_' + k + '_ph'), w = $('wa_' + k + '_w'); if (!i || !w) return true; const bad = !!i.value.trim() && !waNumber(i.value); w.hidden = !bad; i.classList.toggle('wa-bad', bad); return !bad; };
+      ['client', 'staff'].forEach((k) => { const i = $('wa_' + k + '_ph'); if (i) { i.addEventListener('input', () => warn(k)); warn(k); } });
+      const bind = (k, arr, after) => { const i = $('wa_' + k); if (i) i.addEventListener('input', () => { const p = find(arr, i.value); if (p) { $('wa_' + k + '_ph').value = p.phone || ''; warn(k); if (after) after(p); } }); };
+      bind('client', list.clients, (c) => {
+        const u = mode === 'cu' && list.staff.find((x) => x.id === c.accountant_id);
+        if (u) { $('wa_staff').value = nm(u); $('wa_staff_ph').value = u.phone || ''; warn('staff'); }
+      });
+      bind('staff', list.staff);
+      b2.querySelector('[data-x=no]').onclick = () => closeModal();
+      b2.querySelector('[data-x=go]').onclick = () => {
+        const to = [];
+        for (const k of mode === 'c' ? ['client'] : mode === 'u' ? ['staff'] : ['client', 'staff']) {
+          const ph = waNumber($('wa_' + k + '_ph').value), name = $('wa_' + k).value.trim();
+          if (!ph && $('wa_' + k + '_ph').value.trim()) { warn(k); toast(t('wa_bad_number_who', { who: t('wa_' + k) }), 'err'); return $('wa_' + k + '_ph').focus(); }
+          if (!ph) { toast(t('wa_need_number', { who: t('wa_' + k) }), 'err'); return $('wa_' + k + '_ph').focus(); }
+          to.push({ k, name, ph });
+        }
+        const pc = find(list.clients, $('wa_client') && $('wa_client').value), pu = find(list.staff, $('wa_staff') && $('wa_staff').value);
+        localStorage.setItem('aso_wa_last', JSON.stringify({ c: pc ? pc.id : saved.c, u: pu ? pu.id : saved.u }));
+        const btn = b2.querySelector('[data-x=go]'); btn.disabled = true; btn.textContent = t('wa_preparing');
+        closeModal();
+        snap(lang).then(async (r) => {
+          if (!r || !r.html) return;
+          let url = '';
+          try { url = (await api('/admin/report-share', { method: 'POST', body: { lang: r.lang, title: r.title, html: r.html }, loadingMessage: t('wa_preparing') })).url; } catch (e) { /* send it as a saved PDF instead */ }
+          if (url) return waOpen(to, r.title, url, r.msg);
+          toast(t('wa_no_link'), 'err');
+          go(lang, (title) => waOpen(to, title));
+        });
+      };
+    }
+  }
+  // The report's own heading, from the office tab that is open now
+  function reportTitle() {
+    const tab = document.querySelector('main.content > section.tab:not([hidden])');
+    const h = tab && (tab.querySelector('.fr-paper .fr-title h2') || tab.querySelector('.inc-print-head h2') || tab.querySelector('h2'));
+    const nav = document.querySelector('.navlink.active [data-i18n]');
+    if (!h) return (nav && nav.textContent.trim()) || t('wa_report');
+    const c = h.cloneNode(true); c.querySelectorAll('small').forEach((s) => s.remove());
+    return c.textContent.trim() || t('wa_report');
+  }
+  let recipCache = null;
+  async function recipients() {
+    if (!recipCache || Date.now() - recipCache.at > 5 * 60e3) recipCache = { at: Date.now(), data: await api('/admin/report-recipients', { busy: false }) };
+    return recipCache.data;
+  }
+  // 01xxxxxxxxx (Egypt) → 201xxxxxxxxx, the form wa.me wants; '' for a number WhatsApp would refuse.
+  // An Egyptian number must be a mobile (010, 011, 012, 015); another country needs its code.
+  function waNumber(v) {
+    let n = String(v || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^\d+]/g, '');
+    const intl = /^(\+|00)/.test(n);
+    n = n.replace(/^\+/, '').replace(/^00/, '').replace(/\+/g, '');
+    if (!intl && /^0\d{10}$/.test(n)) n = '2' + n;          // 01xxxxxxxxx
+    else if (!intl && /^1\d{9}$/.test(n)) n = '20' + n;     // 1xxxxxxxxx, the 0 left out
+    if (/^20/.test(n)) return /^201[0125]\d{8}$/.test(n) ? n : '';
+    return /^[1-9]\d{8,14}$/.test(n) ? n : '';
+  }
+  // The report as it prints: the open office tab, with its charts kept as pictures.
+  function reportSnapshot() {
+    const tab = document.querySelector('main.content > section.tab:not([hidden])');
+    if (!tab) throw Object.assign(new Error('no report'), { code: 'not_found' });
+    const copy = tab.cloneNode(true); copy.querySelectorAll('.inc-noprint').forEach((el) => el.remove());   // the filters and buttons stay in the office
+    const live = [...tab.querySelectorAll('canvas')].filter((c) => !c.closest('.inc-noprint')), copies = copy.querySelectorAll('canvas');
+    copies.forEach((c, i) => { try { const img = document.createElement('img'); img.src = live[i].toDataURL('image/png'); img.style.cssText = c.style.cssText; img.width = live[i].clientWidth || live[i].width; img.className = c.className; c.replaceWith(img); } catch { c.remove(); } });
+    copy.querySelectorAll('input,select,textarea').forEach((el) => { if (el.tagName === 'SELECT') { const o = el.options[el.selectedIndex]; if (o) o.setAttribute('selected', ''); } else el.setAttribute('value', el.value); });
+    return copy.outerHTML;
+  }
+  function waOpen(to, title, url, words) {
+    const [m1, m2] = words || [t('wa_msg', { title }), t('wa_msg_link')];
+    const msg = `${m1}${url ? `\n${m2}\n${url}` : ''}\n${t('rp_office')}`;
+    const { box } = openModal(`<h2>${icon('phone')} ${esc(t('wa_open_title'))}</h2><p class="sub">${esc(t(url ? 'wa_open_hint_link' : 'wa_open_hint'))}</p>
+      <div class="modal-foot wa-open">${to.map((x, i) => `<button type="button" class="btn primary wa-btn" data-i="${i}">${icon('phone')} ${esc(t('wa_open_to', { who: t('wa_' + x.k), name: x.name || '+' + x.ph }))}</button>`).join('')}
+      <button type="button" class="btn ghost" data-x="done">${esc(t('wa_done'))}</button></div>`);
+    box.querySelectorAll('[data-i]').forEach((b) => (b.onclick = () => {
+      window.open(`https://wa.me/${to[b.dataset.i].ph}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+      b.classList.replace('primary', 'ghost'); b.textContent = b.textContent.trim();
+    }));
+    box.querySelector('[data-x=done]').onclick = () => closeModal();
+  }
+
   /* -------------------------------- toasts ---------------------------------- */
-  function toast(msg, kind) {
+  // Raised while the user is on another tab, it is also a computer notification (notify.js) and
+  // stays on the page until they are back. own: the caller sends its own notification.
+  function toast(msg, kind, { own } = {}) {
+    if (window.Notify && !own) window.Notify.done(msg, kind);
     let wrap = document.getElementById('toasts');
     if (!wrap) { wrap = document.createElement('div'); wrap.className = 'toasts'; wrap.id = 'toasts'; document.body.appendChild(wrap); }
     const el = document.createElement('div');
@@ -171,7 +331,7 @@
       el.style.animation = 'none';
       Motion.animate(el, { opacity: [0, 1], y: [14, 0], scale: [0.95, 1] }, { type: 'spring', stiffness: 480, damping: 30 });
     }
-    setTimeout(() => {
+    const leave = () => setTimeout(() => {
       if (Motion && !reduceMotion) {
         const a = Motion.animate(el, { opacity: [1, 0], y: [0, -8] }, { duration: 0.25, ease: 'easeIn' });
         (a.finished || Promise.resolve()).then(() => el.remove()).catch(() => el.remove());
@@ -179,8 +339,12 @@
         el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 320);
       }
     }, 3600);
+    if (window.Notify) window.Notify.whenBack(leave); else leave();
   }
-  function errToast(e) { toast(t('err_' + (e && e.code ? e.code : 'server_error')), 'err'); }
+  function errToast(e) {
+    if (e && e.code === 'must_change_password') return; // the new-password window is already open
+    toast(t('err_' + (e && e.code ? e.code : 'server_error')), 'err');
+  }
 
   /* --------------------------- password change UI ------------------------------ */
   function boot() { } // placeholder to keep order explicit; real boot below after helpers
@@ -264,18 +428,26 @@
   /* -------------------------------- icons ------------------------------------ */
   const SVG = (d) => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="${d}"/></svg>`;
   const ICONS = {
-    download: SVG('M11 3h2v9.2l3.1-3.1 1.4 1.4L12 16l-5.5-5.5 1.4-1.4L11 12.2V3ZM5 18v3h14v-3h-2v1H7v-1H5Z'),
-    trash: SVG('M9 3h6l.5 2H20v2H4V5h4.5L9 3Zm-3 6h12l-1 12H7L6 9Zm3 2 .6 8h1.8L12 17l-.6-8H9Zm4.4 0 .6 8h1.8l.6-8h-3Z'),
-    pencil: SVG('M4 20h4L20 8l-4-4L4 16v4Zm11.2-12.8 1.6-1.6 1.8 1.8-1.6 1.6-1.8-1.8Z'),
-    move: SVG('M4 11h12.2l-3.1-3.1 1.4-1.4L21 12l-6.5 5.5-1.4-1.4 3.1-3.1H4v-2Z'),
-    folder: SVG('M3 5h6l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 4v10h18V9H3Z'),
-    inbox: SVG('M3 3h18a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 10 3.2 3.2H9l1-1h4l1 1h2.8L21 13V5H3v8Z'),
-    key: SVG('M14 3a7 7 0 0 1 0 14c-1.3 0-2.6-.4-3.6-1.1L7 19H4v3H1v-3.2l3.6-3.6A7 7 0 1 1 14 3Zm3 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z'),
-    x: SVG('m12 10.6 5.3-5.3 1.4 1.4-5.3 5.3 5.3 5.3-1.4 1.4-5.3-5.3-5.3 5.3-1.4-1.4 5.3-5.3-5.3-5.3 1.4-1.4 5.3 5.3Z'),
-    upload: SVG('M12 3 6.5 8.5 7.9 9.9 11 6.8V16h2V6.8l3.1 3.1 1.4-1.4L12 3ZM5 18v3h14v-3h-2v1H7v-1H5Z'),
-    file: SVG('M6 2h8l4 4v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 1.5V7h3.5L13 3.5ZM7 12h10v1.6H7V12Zm0 3.4h10V17H7v-1.6Z'),
-    eye: SVG('M12 5C6.8 5 2.5 8.3 1 12c1.5 3.7 5.8 7 11 7s9.5-3.3 11-7c-1.5-3.7-5.8-7-11-7Zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9Zm0-7.2a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4Z'),
+    download: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></svg>',
+    trash: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6" /><path d="M14 11v6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></svg>',
+    pencil: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></svg>',
+    move: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h8" /><path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1" /><path d="m7 16 3-3-3-3" /></svg>',
+    folder: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>',
+    inbox: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11" /></svg>',
+    key: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></svg>',
+    x: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>',
+    upload: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m17 8-5-5-5 5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>',
+    file: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M10 9H8" /><path d="M16 13H8" /><path d="M16 17H8" /></svg>',
+    eye: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" /></svg>',
+    chat: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg>',
+    note: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z" /><path d="M15 3v5a1 1 0 0 0 1 1h5" /></svg>',
+    lock: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>',
+    phone: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2" ry="2" /><path d="M12 18h.01" /></svg>',
+    check: '<svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>',
   };
+  const extOf = (name) => { const m = String(name || '').match(/\.([A-Za-z0-9]{1,5})$/); return m ? m[1].toLowerCase() : ''; };
+  // A small sheet that names the file's type: PDF, XLSX, JPG…
+  function fileType(name) { const e = extOf(name); return `<div class="f-ico" data-ext="${esc(e)}"><span>${esc(e || '•')}</span></div>`; }
   function icon(name) { return ICONS[name] || ICONS.file; }
 
   /* ------------------------------- file preview ------------------------------- */
@@ -308,7 +480,7 @@
     if (!zoneEl || !inputEl) return;
     const open = () => inputEl.click();
     zoneEl.addEventListener('click', open);
-    zoneEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    zoneEl.addEventListener('keydown', (e) => { if (e.target === zoneEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } });
     ['dragenter', 'dragover'].forEach((ev) => zoneEl.addEventListener(ev, (e) => { e.preventDefault(); zoneEl.classList.add('drag'); }));
     ['dragleave', 'drop'].forEach((ev) => zoneEl.addEventListener(ev, (e) => { e.preventDefault(); zoneEl.classList.remove('drag'); }));
     zoneEl.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files.length) onFiles([...e.dataTransfer.files]); });
@@ -344,10 +516,12 @@
   // somewhere in the combined fields, in any order and regardless of
   // separators (so "invoice march" matches "March_Invoice_2024.pdf").
   function searchMatch(fields, query) {
-    const q = String(query ?? '').trim().toLowerCase();
+    // من غير فرق بين أ/إ/آ/ا و ة/ه و ى/ي والتشكيل
+    const fold = (s) => String(s ?? '').toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[\u064B-\u0652\u0640]/g, '');
+    const q = fold(query).trim();
     if (!q) return true;
     const words = q.split(/\s+/).filter(Boolean);
-    const hay = (Array.isArray(fields) ? fields : [fields]).filter((v) => v != null && v !== '').join(' ').toLowerCase();
+    const hay = fold((Array.isArray(fields) ? fields : [fields]).filter((v) => v != null && v !== '').join(' '));
     return words.every((w) => hay.includes(w));
   }
 
@@ -361,5 +535,5 @@
     } catch {}
   }
 
-  window.UI = { esc, api, setBusy, finishPageLoad, boot: bootInto, toast, errToast, openModal, closeModal, closeAllModals, confirmBox, passwordModal, icon, wireDropzone, clientCheckFiles, logout, bindTopActions, loadBrand, searchMatch, isPreviewable, previewFile };
+  window.UI = { fileType, esc, api, setBusy, finishPageLoad, boot: bootInto, toast, errToast, openModal, closeModal, closeAllModals, confirmBox, printReport, passwordModal, icon, wireDropzone, clientCheckFiles, waNumber, logout, bindTopActions, loadBrand, searchMatch, isPreviewable, previewFile };
 })();

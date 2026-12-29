@@ -7,10 +7,7 @@
   },
   "admin": {
     "name": "Aisha saeed",
-    "name_ar": "عائشة سعيد",
-    "email": "aisha123@gmail.com",
-    "phone": "01016655997",
-    "password": "aisha123"
+    "name_ar": "عائشة سعيد"
   },
   "server": {
     "port": 3000

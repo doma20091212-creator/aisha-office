@@ -1,15 +1,18 @@
 <!doctype html>
-<html lang="en" dir="ltr">
+<html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0F2140">
+<meta name="theme-color" content="#F4F6F9">
 <title>Sign in — Consulting Office</title>
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Inter:wght@400;500;600;700;800&family=Cairo:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300;400;500;600;700&display=swap">
+<script>(function(d){try{d.dataset.mode=localStorage.getItem('aso_mode')==='dark'?'dark':'light'}catch(e){d.dataset.mode='light'}})(document.documentElement)</script>
 <link rel="stylesheet" href="/css/style.css">
+<link rel="stylesheet" href="/css/polish.css">
+<link rel="stylesheet" href="/css/aisha.css">
 </head>
 <body class="auth-body">
   <div class="page-loader" id="pageLoader" role="status" aria-live="polite" aria-label="Loading">
@@ -30,28 +33,12 @@
   </div>
 
   <div class="auth-shell">
-    <aside class="auth-side">
-      <div class="auth-side-glow" aria-hidden="true"></div>
-      <img src="/assets/logo-white.png" alt="" class="auth-side-mark" aria-hidden="true">
-      <div class="auth-side-inner">
-        <div class="auth-brand">
-          <img src="/assets/logo-white.png" alt="Logo" class="auth-logo">
-          <h1 id="brandName">Consulting Office</h1>
-          <p id="brandTag">Accounting, Auditing and Taxation</p>
-          <span class="auth-rule" aria-hidden="true"></span>
-        </div>
-      </div>
-    </aside>
-
     <main class="auth-main">
-      <button class="lang-switch" id="langBtn" type="button">
-        <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm7.9 9h-3.3a15.7 15.7 0 0 0-1.2-5.3A8 8 0 0 1 19.9 11ZM12 4c.9 1.2 1.9 3.5 2.2 7H9.8C10.1 7.5 11.1 5.2 12 4ZM4.1 13h3.3c.1 2 .5 3.8 1.2 5.3A8 8 0 0 1 4.1 13Zm3.3-2H4.1a8 8 0 0 1 4.5-5.3A15.7 15.7 0 0 0 7.4 11Zm4.6 8c-.9-1.2-1.9-3.5-2.2-7h4.4c-.3 3.5-1.3 5.8-2.2 7Zm2.5-2.7c.7-1.5 1.1-3.3 1.2-5.3h3.3a8 8 0 0 1-4.5 5.3Z"/></svg>
-        <span id="langBtnText">العربية</span>
-      </button>
+      <div class="auth-top"><span class="logo" role="img" aria-label="AS"></span><button class="btn soft" id="langBtn" type="button"><span id="langBtnText">English</span></button></div>
 
       <div class="auth-form-wrap">
         <section class="card auth-card" id="loginCard">
-          <h2 data-i18n="signin">Sign in</h2>
+          <h1 data-i18n="welcome_you">Welcome</h1>
           <form id="loginForm" autocomplete="on">
             <label class="field">
               <span data-i18n="email_or_phone">Email or phone number</span>
@@ -64,7 +51,6 @@
             <div class="form-error" id="loginError" hidden></div>
             <button class="btn primary block" type="submit" id="loginBtn"><span data-i18n="signin">Sign in</span></button>
           </form>
-          <p class="auth-hint" data-i18n="login_hint">Your account was created by the office. Your first password is your phone number.</p>
         </section>
 
         <section class="card auth-card" id="changeCard" hidden>
@@ -89,12 +75,16 @@
         </section>
       </div>
 
-      <footer class="auth-foot"><span data-i18n="foot">Documents are stored privately — each client sees only their own folder.</span></footer>
+      <p class="auth-foot" data-i18n="login_hint">Your account was created by the office. Use the first password the office gave you.</p>
     </main>
+    <aside class="auth-side"><span class="auth-mark" aria-hidden="true"></span>
+      <p class="auth-brand"><b id="brandName">المكتب الاستشاري</b><span id="brandTag">للمحاسبة والمراجعة والضرائب</span></p>
+    </aside>
   </div>
 
   <script src="/js/vendor/motion.js"></script>
   <script src="/js/i18n.js"></script>
+  <script src="/js/theme.js"></script>
   <script src="/js/common.js"></script>
   <script src="/js/motion-effects.js"></script>
   <script src="/js/login.js"></script>

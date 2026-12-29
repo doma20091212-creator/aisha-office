@@ -71,7 +71,10 @@
     .then((r) => r.json())
     .then((s) => {
       if (s && s.user && !s.user.must_change) location.href = s.user.role === 'admin' ? '/admin' : '/client';
-      else if (s && s.user) { document.getElementById('loginCard').hidden = true; document.getElementById('changeCard').hidden = false; }
+      else if (s && s.user) {
+        window.APP.user = s.user; window.APP.csrf = s.csrf;
+        document.getElementById('loginCard').hidden = true; document.getElementById('changeCard').hidden = false;
+      }
     })
     .catch(() => {});
 })();

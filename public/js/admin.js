@@ -15,6 +15,8 @@
     folderFilter: '',
     folderQ: '',
     pending: [],
+    pendingTree: [],     // files of pasted folders: {file, rel}
+    clip: null,          // copied inside the portal: {client_id, file_ids, folder_ids}
     selectedClients: new Set(),
     selectedFiles: new Set(),
     selectedFolders: new Set(),
@@ -38,13 +40,20 @@
 
     document.querySelectorAll('.navlink').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
     document.getElementById('addClientBtn').onclick = () => clientFormModal(null);
-    const addAdmin = document.getElementById('addAdminBtn'); if (addAdmin) addAdmin.onclick = () => adminFormModal(null);
+    setupUserMenu();
+    const inboxCard = document.getElementById('stInboxCard'); if (inboxCard) inboxCard.onclick = () => setTab('inbox');
+    document.getElementById('folderTemplateBtn').onclick = () => window.FolderTemplate.open(S.clients);
+    const addAdmin = document.getElementById('addAdminBtn'); if (addAdmin) addAdmin.onclick = () => adminFormModal(null); const mergeStaff = document.getElementById('mergeStaffBtn'); if (mergeStaff) mergeStaff.onclick = () => mergeStaffModal();
     const saveSettings = document.getElementById('saveSettingsBtn'); if (saveSettings) saveSettings.onclick = saveSettingsForm;
     document.querySelectorAll('#clientViewSeg [data-view]').forEach((b) => (b.onclick = () => setClientView(b.dataset.view)));
     const addPortfolio = document.getElementById('addPortfolioBtn'); if (addPortfolio) addPortfolio.onclick = () => portfolioFormModal(null);
     const addGroup = document.getElementById('addGroupBtn'); if (addGroup) addGroup.onclick = () => groupFormModal(null);
     const discardAll = document.getElementById('discardAllBtn'); if (discardAll) { discardAll.hidden = !has('delete_files'); discardAll.onclick = discardAllInbox; }
     await loadProfile();
+    buildGroups();
+    document.getElementById('topSearch').onclick = () => { setTab('clients'); document.getElementById('clientSearch').focus(); };
+    window.AdminNav = { go: setTab, talk: openConversation };
+    if (has('view_files')) { S.tab = 'today'; document.querySelectorAll('.navlink').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'today')); }
 
     let d1; document.getElementById('clientSearch').addEventListener('input', (e) => { S.clientQ = e.target.value; clearTimeout(d1); d1 = setTimeout(renderClients, 180); });
     let d2; document.getElementById('fileSearch').addEventListener('input', (e) => { S.fileQ = e.target.value; clearTimeout(d2); d2 = setTimeout(loadAllFiles, 300); });
@@ -52,7 +61,7 @@
 
     window.__onLangChange = () => render();
     await refreshAll();
-    if (has('chat')) startMessagePolling();
+    if (has('chat')) { startMessagePolling(); loadThreads().then(() => { if (S.tab === 'clients') renderClients(); }); }
   }
 
   async function refreshAll() {
@@ -71,18 +80,31 @@
   function setTab(tab) {
     S.tab = tab;
     document.querySelectorAll('.navlink').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    window.scrollTo(0, 0);
     render();
   }
 
-  const TAB_TITLE = () => ({ clients: t('clients'), inbox: t('inbox'), messages: t('messages'), files: t('all_files'), admins: t('admins_permissions'), settings: t('portal_settings') })[S.tab] || 'Admin';
+  const TAB_TITLE = () => ({ clients: t('clients'), inbox: t('inbox'), messages: t('messages'), files: t('all_files'), incoming: t('incoming'), uploads: t('uploads_report'), work: t('work_report'), perf: t('perf_report'), today: t('today_page'), missing: t('missing_report'), returns: t('returns_report'), filereport: t('file_report'), expiry: t('expiry_dates'), admins: t('admins_permissions'), settings: t('portal_settings') })[S.tab] || 'Admin';
 
   function render() {
     document.getElementById('pageTitle').textContent = TAB_TITLE();
+    showGroup();
+    const companies = (S.clientView || 'companies') === 'companies';
+    ['clientSearchBox', 'clientActions', 'clientGroupsRow'].forEach((id) => { const el = document.getElementById(id); if (el) el.classList.toggle('lay-off', !companies); });
     document.querySelectorAll('.tab').forEach((s) => (s.hidden = s.id !== 'tab-' + S.tab));
-    if (S.tab === 'clients') { renderClients(); renderPortfolios(); }
+    if (S.tab === 'clients') { renderClients(); renderPortfolios(); loadStatus(); }
     if (S.tab === 'inbox') renderInbox();
     if (S.tab === 'messages') renderMessages();
     if (S.tab === 'files') loadAllFiles();
+    if (S.tab === 'incoming') window.Incoming.show(S.clients, { upload: has('upload_files'), folders: has('manage_folders') });
+    if (S.tab === 'uploads') window.Uploads.show(S.clients);
+    if (S.tab === 'work') window.WorkReport.show();
+    if (S.tab === 'perf') window.PerfReport.show();
+    if (S.tab === 'today') window.Followup.today(S.clients);
+    if (S.tab === 'missing') window.Missing.show(S.clients, has('upload_files'));
+    if (S.tab === 'returns') window.Returns.show(S.clients);
+    if (S.tab === 'filereport') window.FileReport.show(S.clients);
+    if (S.tab === 'expiry') window.Followup.expiry(S.clients, has('upload_files'));
     if (S.tab === 'admins') { loadAdmins().then(renderAdmins); }
     if (S.tab === 'settings') {
       const brandCard = document.getElementById('brandSettingsCard'); if (brandCard) brandCard.hidden = !has('settings');
@@ -98,12 +120,68 @@
       S.profile = await UI.api('/admin/profile');
       const owner = !!S.profile.is_owner;
       const adminsNav = document.getElementById('adminsNav'); if (adminsNav) adminsNav.hidden = !owner;
+      const perfNav = document.getElementById('perfNav'); if (perfNav) perfNav.hidden = !owner;
+      const incomingNav = document.getElementById('incomingNav'); if (incomingNav) incomingNav.hidden = !owner && !S.profile.permissions.includes('view_files');
+      const uploadsNav = document.getElementById('uploadsNav'); if (uploadsNav) uploadsNav.hidden = !owner && !S.profile.permissions.includes('view_files');
+      for (const id of ['todayNav', 'missingNav', 'returnsNav', 'expiryNav', 'filereportNav']) document.getElementById(id).hidden = !has('view_files');
       const messagesNav = document.getElementById('messagesNav'); if (messagesNav) messagesNav.hidden = !owner && !S.profile.permissions.includes('chat');
       const settingsNav = document.getElementById('settingsNav'); if (settingsNav) settingsNav.hidden = !owner && !S.profile.permissions.includes('settings') && !S.profile.permissions.includes('manage_groups');
       const canManageClients = owner || S.profile.permissions.includes('manage_clients');
     const addClient = document.getElementById('addClientBtn'); if (addClient) addClient.hidden = !canManageClients;
+    document.getElementById('folderTemplateBtn').hidden = !has('manage_folders');
     const seg = document.getElementById('clientViewSeg'); if (seg) seg.hidden = !canManageClients;
     } catch (e) { UI.errToast(e); }
+    navGroups();
+  }
+
+  // عنوان المجموعة بيختفي لو كل صفحاتها مقفولة على المستخدم ده
+  function navGroups() {
+    document.querySelectorAll('.side-nav .navgroup').forEach((g) => {
+      let n = g.nextElementSibling, any = false;
+      while (n && !n.classList.contains('navgroup')) { if (!n.hidden) any = true; n = n.nextElementSibling; }
+      g.hidden = !any;
+    });
+  }
+
+  // Five sections on top; the pages of the open one sit beside the page title.
+  const GROUP_ICONS = {
+    nav_g_home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/>',
+    nav_g_clients: '<path d="M16 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7.5" r="3.5"/><path d="M21 20v-2a4 4 0 0 0-3-3.8"/><path d="M15.5 4.2a3.5 3.5 0 0 1 0 6.6"/>',
+    nav_g_daily: '<path d="M6 3h11a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2V4a1 1 0 0 1 1-1Z"/><path d="M9 8h6M9 12h6"/>',
+    nav_g_follow: '<path d="M5 20V10M12 20V4M19 20v-7"/>',
+    nav_g_admin: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
+  };
+  const lastTab = {};
+  function eachGroup(fn) {
+    document.querySelectorAll('.side-nav .navgroup').forEach((g) => {
+      const links = []; let n = g.nextElementSibling;
+      while (n && !n.classList.contains('navgroup')) { links.push(n); n = n.nextElementSibling; }
+      fn(g.dataset.i18n, links, g);
+    });
+  }
+  function buildGroups() {
+    const nav = document.getElementById('gnav');
+    nav.innerHTML = '';
+    eachGroup((key, links, g) => {
+      if (g.hidden) return;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'gn'; b.dataset.g = key;
+      b.innerHTML = `<svg class="i" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${GROUP_ICONS[key] || ''}</svg><span data-i18n="${key}">${esc(t(key))}</span><i class="gn-dot" hidden></i>`;
+      b.onclick = () => setTab(lastTab[key] || links.find((x) => !x.hidden).dataset.tab);
+      nav.appendChild(b);
+      const badges = links.map((x) => x.querySelector('.nav-badge')).filter(Boolean);
+      const dot = () => { b.querySelector('.gn-dot').hidden = !badges.some((x) => !x.hidden); };
+      badges.forEach((x) => new MutationObserver(dot).observe(x, { attributes: true, attributeFilter: ['hidden'] })); dot();
+    });
+  }
+  function showGroup() {
+    eachGroup((key, links) => {
+      const on = links.some((x) => x.dataset.tab === S.tab), many = links.filter((x) => !x.hidden).length > 1;
+      if (on) lastTab[key] = S.tab;
+      links.forEach((x) => { x.classList.toggle('offg', !on || !many); if (x.dataset.tab === S.tab) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
+      const b = document.querySelector(`.gn[data-g="${key}"]`);
+      if (b) { b.classList.toggle('active', on); if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }
+    });
   }
 
   function has(p) { return !!S.profile.is_owner || S.profile.permissions.includes(p); }
@@ -127,11 +205,60 @@
     document.getElementById('afCancel').onclick=()=>UI.closeModal(); document.getElementById('afSave').onclick=async()=>{const body={name:afName.value.trim(),name_ar:afAr.value.trim(),email:afEmail.value.trim(),phone:afPhone.value.trim()};const pw=afPw.value.trim();if(pw)body.password=pw;if(edit)body.active=afActive.checked?1:0;try{const r=await UI.api(edit?'/admin/admins/'+a.id:'/admin/admins',{method:edit?'PUT':'POST',body});UI.closeModal();UI.toast(edit?t('saved'):`${t('admin_created')}${r.initial_password}`,'ok');loadAdmins().then(renderAdmins);}catch(e){UI.errToast(e);}};
   }
 
+  // دمج حسابين لنفس الموظف: الحساب الأساسي بيفضل، والتاني شغله كله بيتنقل له ويتقفل (مش بيتمسح).
+  async function mergeStaffModal(){
+    let merges=[]; try { merges=(await UI.api('/admin/admins/merges')).merges||[]; } catch(e){ return UI.errToast(e); }
+    const staff=S.admins.filter(a=>!a.is_owner);
+    const label=a=>`${a.name_ar||a.name} — ${a.email}${a.active?'':' ('+t('disabled_status')+')'}`;
+    const opts=sel=>`<option value="">—</option>`+staff.map(a=>`<option value="${a.id}" ${sel===a.id?'selected':''}>${esc(label(a))}</option>`).join('');
+    const hist=merges.length?`<h3 style="margin-top:18px">${esc(t('mg_history'))}</h3><div class="table-card"><table class="tbl"><thead><tr><th>${esc(t('date'))}</th><th>${esc(t('mg_kept'))}</th><th>${esc(t('mg_merged'))}</th><th>${esc(t('mg_moved'))}</th><th></th></tr></thead><tbody>${merges.map(m=>{const n=Object.values(m.moved||{}).reduce((a,b)=>a+b,0);return `<tr><td class="cell-sub">${esc(window.I18N.fmtDate(m.merged_at))}</td><td>${esc(m.keep_name||'')}<div class="cell-sub">${esc(m.keep_email||'')}</div></td><td>${esc(m.from_old_name||'')}</td><td>${n}</td><td>${m.undone_at?`<span class="tag">${esc(t('mg_undone'))}</span>`:`<button class="btn ghost sm" data-undo="${m.id}">${esc(t('mg_undo'))}</button>`}</td></tr>`;}).join('')}</tbody></table></div>`:'';
+    UI.openModal(`<h2>${esc(t('merge_staff'))}</h2><p class="sub">${esc(t('mg_hint'))}</p><div class="grid2"><label class="field"><span>${esc(t('mg_keep_pick'))}</span><select class="input" id="mgKeep">${opts()}</select></label><label class="field"><span>${esc(t('mg_from_pick'))}</span><select class="input" id="mgFrom">${opts()}</select></label></div><div id="mgBody"></div>${hist}<div class="modal-foot"><button class="btn ghost" id="mgCancel">${esc(t('cancel'))}</button><button class="btn primary" id="mgGo" disabled>${esc(t('mg_do'))}</button></div>`,{wide:true});
+    const keepSel=document.getElementById('mgKeep'), fromSel=document.getElementById('mgFrom'), body=document.getElementById('mgBody'), go=document.getElementById('mgGo');
+    document.getElementById('mgCancel').onclick=()=>UI.closeModal();
+    document.querySelectorAll('[data-undo]').forEach(b=>b.onclick=async()=>{
+      if(!(await UI.confirmBox(t('mg_undo_confirm'),false)))return;
+      try{ await UI.api('/admin/admins/merges/'+b.dataset.undo+'/undo',{method:'POST',body:{}}); UI.closeModal(); UI.toast(t('mg_undo_done'),'ok'); loadAdmins().then(renderAdmins); }catch(e){UI.errToast(e);}
+    });
+    let P=null;
+    const radio=(name,items,cur)=>`<div class="row-actions" style="flex-wrap:wrap;justify-content:flex-start">${items.map(([v,l])=>`<label class="check"><input type="radio" name="${name}" value="${v}" ${cur===v?'checked':''}> ${esc(l)}</label>`).join('')}</div>`;
+    const val=name=>(document.querySelector(`input[name="${name}"]:checked`)||{}).value;
+    const refresh=()=>{ go.disabled=!(P && document.getElementById('mgName')?.value.trim() && val('mgPw') && val('mgPerm') && val('mgLogin')); };
+    async function load(){
+      P=null; body.innerHTML=''; refresh();
+      const k=+keepSel.value, f=+fromSel.value; if(!k||!f)return;
+      if(k===f){ body.innerHTML=`<p class="sub" style="color:var(--bad);font-weight:600">${esc(t('err_same_account'))}</p>`; return; }
+      try{ P=await UI.api(`/admin/admins/merge-preview?keep=${k}&from=${f}`); }catch(e){ return UI.errToast(e); }
+      const K=P.keep, F=P.from, nm=a=>a.name_ar||a.name;
+      const rows=['uploads','actions','messages','notes','incoming','expiries','clients_in_charge','active_days','permissions','client_access'].map(x=>`<tr><td>${esc(t('mg_c_'+x))}</td><td>${K.counts[x]}</td><td>${F.counts[x]}</td></tr>`).join('');
+      body.innerHTML=`<div class="table-card"><table class="tbl"><thead><tr><th></th><th>${esc(t('mg_kept'))}: ${esc(nm(K))}</th><th>${esc(t('mg_merged'))}: ${esc(nm(F))}</th></tr></thead><tbody>
+        <tr><td>${esc(t('contact'))}</td><td>${esc(K.email)}<div class="cell-sub">${esc(K.phone)}</div></td><td>${esc(F.email)}<div class="cell-sub">${esc(F.phone)}</div></td></tr>
+        <tr><td>${esc(t('permissions'))}</td><td>${K.permissions.map(p=>`<span class="tag blue" style="margin:2px">${esc(t(p))}</span>`).join('')||'—'}</td><td>${F.permissions.map(p=>`<span class="tag blue" style="margin:2px">${esc(t(p))}</span>`).join('')||'—'}</td></tr>
+        ${rows}</tbody></table></div>
+        <label class="field" style="margin-top:12px"><span>${esc(t('mg_name'))}</span><input class="input" id="mgName" maxlength="120" value="${esc(nm(K))}"></label>
+        <div class="field"><span>${esc(t('mg_pw'))}</span>${radio('mgPw',[['keep',`${t('mg_from_account')} ${nm(K)}`],['from',`${t('mg_from_account')} ${nm(F)}`]],'keep')}</div>
+        <div class="field"><span>${esc(t('mg_perm'))}</span>${radio('mgPerm',[['keep',`${t('mg_from_account')} ${nm(K)}`],['both',t('mg_perm_both')]],'keep')}</div>
+        <div class="field"><span>${esc(t('mg_login'))}</span>${radio('mgLogin',[['keep',`${K.email} / ${K.phone}`],['from',`${F.email} / ${F.phone}`]],'keep')}</div>
+        <p class="sub">${esc(t('mg_after'))}</p>`;
+      body.querySelectorAll('input').forEach(i=>{i.oninput=refresh;i.onchange=refresh;});
+      refresh();
+    }
+    keepSel.onchange=load; fromSel.onchange=load;
+    go.onclick=async()=>{
+      if(!P)return; const name=document.getElementById('mgName').value.trim();
+      if(!(await UI.confirmBox(`${t('mg_confirm')} «${P.from.name_ar||P.from.name}» → «${name}»`,false)))return;
+      go.disabled=true;
+      try{
+        const r=await UI.api('/admin/admins/merge',{method:'POST',body:{keep:P.keep.id,from:P.from.id,name,password_from:val('mgPw'),perms_from:val('mgPerm'),login_from:val('mgLogin')}});
+        UI.closeModal(); UI.toast(`${t('mg_done')} (${r.moved_rows})`,'ok'); loadAdmins().then(renderAdmins);
+      }catch(e){ go.disabled=false; UI.errToast(e); }
+    };
+  }
+
   function permissionModal(a){
     const rows=S.permissionDefs.map(p=>{p.label=t(p.key);const cur=a.permissions.find(x=>x.permission_key===p.key);return `<label class="perm-card ${cur?'checked':''}"><input type="checkbox" data-perm="${esc(p.key)}" ${cur?'checked':''}><span>${esc(p.label)}</span></label>`;}).join('');
     const allChecked=S.clients.length>0 && S.clients.every(c=>a.client_access.some(y=>y.client_id===c.id));
     const clients=S.clients.map(c=>{const x=a.client_access.find(y=>y.client_id===c.id);return `<label class="check client-check"><input type="checkbox" data-client="${c.id}" ${x?'checked':''}> ${esc(cname(c))}</label>`;}).join('');
-    UI.openModal(`<h2>${esc(t('permissions'))} — ${esc(a.name)}</h2><p class="sub">${esc(t('what_admin_do'))}</p><div class="perm-grid">${rows}</div><div class="perm-section-head"><h3>${esc(t('which_clients'))}</h3>${S.clients.length?`<label class="check"><input type="checkbox" id="pmSelectAllClients" ${allChecked?'checked':''}> ${esc(t('select_all'))}</label>`:''}</div><div class="client-check-list">${clients||`<span class="muted">${esc(t('no_clients'))}</span>`}</div><div class="modal-foot"><button class="btn ghost" id="pmCancel">${esc(t('cancel'))}</button><button class="btn primary" id="pmSave">${esc(t('save_permissions'))}</button></div>`,{wide:true});
+    UI.openModal(`<h2>${esc(t('permissions'))} — ${esc(a.name)}</h2><div><p class="sub">${esc(t('what_admin_do'))}</p><div class="perm-grid">${rows}</div><div class="perm-section-head"><h3>${esc(t('which_clients'))}</h3>${S.clients.length?`<label class="check"><input type="checkbox" id="pmSelectAllClients" ${allChecked?'checked':''}> ${esc(t('select_all'))}</label>`:''}</div><div class="client-check-list">${clients||`<span class="muted">${esc(t('no_clients'))}</span>`}</div></div><div class="modal-foot"><button class="btn ghost" id="pmCancel">${esc(t('cancel'))}</button><button class="btn primary" id="pmSave">${esc(t('save_permissions'))}</button></div>`,{wide:true});
     document.getElementById('pmCancel').onclick=()=>UI.closeModal();
     document.querySelectorAll('.perm-card input[type=checkbox]').forEach(cb=>cb.onchange=()=>cb.closest('.perm-card').classList.toggle('checked',cb.checked));
     const selectAll=document.getElementById('pmSelectAllClients');
@@ -161,11 +288,55 @@
   }
   const portfoliosOf = (clientId) => S.portfolios.filter((p) => p.companies.some((c) => c.id === clientId));
 
+  function setupUserMenu() {
+    const btn = document.getElementById('userBtn'), drop = document.getElementById('userDrop'); if (!btn || !drop) return;
+    const close = () => { drop.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    btn.onclick = (e) => { e.stopPropagation(); drop.hidden = !drop.hidden; btn.setAttribute('aria-expanded', String(!drop.hidden)); };
+    document.addEventListener('click', (e) => { if (!drop.contains(e.target)) close(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    drop.querySelectorAll('button').forEach((b) => b.addEventListener('click', close));
+    const av = document.getElementById('whoAvatar'); const n = String(window.APP.user.name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase(); if (av) av.textContent = n;
+  }
+
+  // قايمة ⋯ لكل ممول في الجدول
+  function clientMenu(anchor, c) {
+    document.querySelectorAll('.row-menu').forEach((m) => m.remove());
+    const items = [];
+    const own = has('manage_clients');
+    if (own) items.push(['tax', UI.icon('file'), t('tax_data')]);
+    if (own) items.push(['edit', UI.icon('pencil'), t('edit_details')]);
+    if (has('chat')) items.push(['chat', UI.icon('chat'), t('messages')]);
+    if (has('manage_clients')) items.push(['reset', UI.icon('key'), t('reset_password')]);
+    if (own) items.push(['del', UI.icon('trash'), t('delete_client'), 'out']);
+    if (!items.length) return;
+    const m = document.createElement('div');
+    m.className = 'user-drop row-menu';
+    m.innerHTML = items.map(([a, ic, label, cls]) => `<button type="button" data-menu="${a}" class="${cls || ''}">${ic}<span>${esc(label)}</span></button>`).join('');
+    document.body.appendChild(m);
+    const r = anchor.getBoundingClientRect(), rtl = document.documentElement.dir === 'rtl';
+    const top = r.bottom + 6 + m.offsetHeight > window.innerHeight ? r.top - m.offsetHeight - 6 : r.bottom + 6;
+    m.style.top = Math.max(8, top) + 'px';
+    m.style.left = (rtl ? r.left : Math.max(8, r.right - m.offsetWidth)) + 'px';
+    const close = () => { m.remove(); document.removeEventListener('click', outside, true); window.removeEventListener('scroll', close, true); };
+    const outside = (e) => { if (!m.contains(e.target) && e.target !== anchor) close(); };
+    setTimeout(() => { document.addEventListener('click', outside, true); window.addEventListener('scroll', close, true); });
+    m.querySelectorAll('[data-menu]').forEach((b) => (b.onclick = () => {
+      close();
+      const a = b.dataset.menu;
+      if (a === 'tax') openFolder(c.id, 'tax');
+      if (a === 'edit') clientFormModal(c);
+      if (a === 'chat') openConversation(c.id);
+      if (a === 'reset') resetPw(c);
+      if (a === 'del') delClient(c);
+    }));
+  }
+
   function setClientView(view) {
     S.clientView = view;
     document.querySelectorAll('#clientViewSeg [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
     document.getElementById('companiesPanel').hidden = view !== 'companies';
     document.getElementById('portfoliosPanel').hidden = view !== 'portfolios';
+    ['clientSearchBox', 'clientActions', 'clientGroupsRow'].forEach((id) => { const el = document.getElementById(id); if (el) el.classList.toggle('lay-off', view !== 'companies'); });
     if (view === 'portfolios') loadPortfolios().then(renderPortfolios);
   }
 
@@ -268,27 +439,48 @@
 
   /* -------------------------------- clients ----------------------------------- */
   async function loadClients() {
-    try { S.clients = (await UI.api('/admin/clients')).clients || []; }
+    try {
+      const d = await UI.api('/admin/clients');
+      S.clients = d.clients || [];
+    }
     catch (e) { UI.errToast(e); }
   }
 
   const cname = (c) => (window.I18N.lang === 'ar' && c.name_ar) ? c.name_ar : c.name;
+  const initialsOf = (n) => String(n || '?').replace(/[-_.]/g, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+  const unreadOf = (id) => { const th = (S.msgThreads || []).find((x) => x.client_id === id); return th ? th.unread : 0; };
 
   function renderClientGroupChips() {
     const wrap = document.getElementById('clientGroupChips');
     if (!wrap) return;
-    if (!hasGroupsAccess() || !S.groups.length) { wrap.innerHTML = ''; return; }
+    const groups = hasGroupsAccess() && S.groups.length;
+    if (!groups) { wrap.innerHTML = ''; return; }
     const chip = (key, label, count) => `<button class="fchip ${S.clientGroupFilter === key ? 'active' : ''}" data-group-filter="${key}">${esc(label)}${count !== undefined ? ` <span class="muted folder-count">${count}</span>` : ''}</button>`;
     wrap.innerHTML = chip('', t('all'), S.clients.length)
-      + chip('base', t('client_group_base'), S.clients.filter((c) => !c.group_id).length)
-      + S.groups.map((g) => chip(String(g.id), g.name, S.clients.filter((c) => c.group_id === g.id).length)).join('');
+      + (groups ? chip('base', t('client_group_base'), S.clients.filter((c) => !c.group_id).length)
+      + S.groups.map((g) => chip(String(g.id), g.name, S.clients.filter((c) => c.group_id === g.id).length)).join('') : '');
     wrap.querySelectorAll('[data-group-filter]').forEach((b) => (b.onclick = () => { S.clientGroupFilter = b.dataset.groupFilter; renderClients(); }));
+  }
+
+  // What is missing and what expires, per taxpayer: read after the list so the list never waits for it.
+  const dotTag = (kind, text) => `<span class="st ${kind}">${esc(text)}</span>`;
+  function docsState(id) { const x = S.status && S.status[id]; if (!x) return ''; return x.missing ? dotTag(x.missing > 1 ? 'bad' : 'warn', t('docs_miss', { n: x.missing })) : dotTag('ok', t('docs_ok')); }
+  function expState(id) {
+    const x = S.status && S.status[id]; if (!x) return '';
+    if (x.days === null) return dotTag('off', t('exp_unset'));
+    return x.days < 0 ? dotTag('bad', t('exp_gone')) : x.days <= 30 ? dotTag('warn', x.days ? t('exp_days', { n: x.days }) : t('tk_today')) : dotTag('ok', t('exp_ok'));
+  }
+  async function loadStatus() {
+    if (!has('view_files')) return;
+    try { S.status = (await UI.api('/admin/clients-status', { busy: false })).clients; } catch { return; }
+    document.querySelectorAll('[data-docs]').forEach((el) => { el.innerHTML = docsState(el.dataset.docs); });
+    document.querySelectorAll('[data-exp]').forEach((el) => { el.innerHTML = expState(el.dataset.exp); });
   }
 
   function renderClients() {
     renderClientGroupChips();
     const rows = S.clients
-      .filter((c) => UI.searchMatch([c.name, c.name_ar, c.email, c.phone, c.group_name], S.clientQ))
+      .filter((c) => UI.searchMatch([c.name, c.name_ar, c.email, c.phone, c.group_name, c.accountant_name, c.accountant_name_ar], S.clientQ))
       .filter((c) => S.clientGroupFilter === '' || (S.clientGroupFilter === 'base' ? !c.group_id : c.group_id === Number(S.clientGroupFilter)));
     const tbl = document.getElementById('clientsTbl');
     const empty = document.getElementById('clientsEmpty');
@@ -301,25 +493,29 @@
     empty.hidden = true;
     tbl.innerHTML = `
       <thead><tr>
-        <th class="select-col"><input type="checkbox" id="selectAllClients" aria-label="${esc(t('select_all'))}"></th><th>${esc(t('client'))}</th><th>${esc(t('contact'))}</th><th>${esc(t('files'))}</th>
-        <th>${esc(t('size'))}</th><th>${esc(t('last_activity'))}</th><th></th>
+        <th class="select-col"><input type="checkbox" id="selectAllClients" aria-label="${esc(t('select_all'))}"></th><th>${esc(t('client'))}</th><th>${esc(t('contact'))}</th><th>${esc(t('accountant'))}</th>
+        <th>${esc(t('col_docs'))}</th><th>${esc(t('col_exp'))}</th><th></th>
       </tr></thead>
       <tbody>${rows.map((c) => `
         <tr data-id="${c.id}">
           <td class="select-col"><input type="checkbox" class="client-select" data-client-select="${c.id}" ${S.selectedClients.has(c.id)?'checked':''}></td>
           <td>
-            <div class="cell-main">${esc(cname(c))} ${c.active ? '' : `<span class="tag red">${esc(t('disabled'))}</span>`} ${c.group_name ? `<span class="tag gold">${esc(c.group_name)}</span>` : ''} ${portfoliosOf(c.id).map((p) => `<span class="tag blue" title="${esc(t('portfolios_view'))}">${esc(cname(p))}</span>`).join(' ')}</div>
-            ${c.name_ar && cname(c) === c.name ? `<div class="cell-sub">${esc(c.name_ar)}</div>` : ''}
+            <div class="cl-cell">
+              <span class="cl-av">${esc(initialsOf(cname(c)))}</span>
+              <div class="cl-txt">
+                <div class="cell-main">${esc(cname(c))} ${c.active ? '' : `<span class="tag red">${esc(t('disabled'))}</span>`} ${c.has_tax_data ? '' : `<span class="tag gray">${esc(t('td_missing'))}</span>`} ${c.group_name ? `<span class="tag gold">${esc(c.group_name)}</span>` : ''} ${portfoliosOf(c.id).map((p) => `<span class="tag blue" title="${esc(t('portfolios_view'))}">${esc(cname(p))}</span>`).join(' ')}</div>
+                ${c.name_ar && cname(c) === c.name ? `<div class="cell-sub">${esc(c.name_ar)}</div>` : ''}
+              </div>
+            </div>
           </td>
-          <td><div>${esc(c.email)}</div><div class="cell-sub">${esc(c.phone)}</div></td>
-          <td>${c.nfiles}</td>
-          <td>${esc(window.I18N.fmtSize(c.bytes))}</td>
-          <td class="cell-sub">${esc(window.I18N.fmtDate(c.last_upload))}</td>
-          <td><div class="row-actions">
-            <button class="iconbtn" data-act="folder" title="${esc(t('open_folder'))}">${UI.icon('eye')}</button>
-            ${has('chat') ? `<button class="iconbtn" data-act="chat" title="${esc(t('messages'))}">💬</button>` : ''}
-            ${has('manage_clients') ? `<button class="iconbtn" data-act="edit" title="${esc(t('edit'))}">${UI.icon('pencil')}</button>` : ''}
-            ${has('manage_clients') ? `<button class="iconbtn" data-act="reset" title="${esc(t('reset_password'))}">${UI.icon('key')}</button><button class="iconbtn danger" data-act="del" title="${esc(t('remove'))}">${UI.icon('trash')}</button>` : ''}
+          <td><div class="cl-mail">${esc(c.email)}</div><div class="cell-sub"><bdi>${esc(c.phone)}</bdi></div>${c.whatsapp ? `<div class="cell-sub" title="${esc(t('wa_number'))}">${UI.icon('phone')} <bdi>${esc(c.whatsapp)}</bdi></div>` : ''}</td>
+          <td>${c.accountant_id ? esc((window.I18N.lang === 'ar' && c.accountant_name_ar) || c.accountant_name) : '—'}</td>
+          <td><span data-docs="${c.id}">${docsState(c.id)}</span><div class="cell-sub" title="${esc(window.I18N.fmtSize(c.bytes))}">${esc(c.nfiles ? t('files_last', { n: c.nfiles, d: window.I18N.fmtDate(c.last_upload).split(/[,،]/)[0] }) : t('files_none'))}</div></td>
+          <td><span data-exp="${c.id}">${expState(c.id)}</span></td>
+          <td><div class="row-actions cl-acts">
+            <button class="btn primary sm cl-open" data-act="folder">${UI.icon('eye')}<span>${esc(t('open_file'))}</span></button>
+            ${has('chat') ? `<button class="iconbtn cl-ib" data-act="chat" title="${esc(t('messages'))}">${UI.icon('chat')}${unreadOf(c.id) ? `<i>${unreadOf(c.id)}</i>` : ''}</button>` : ''}
+            ${has('manage_clients') ? `<button class="iconbtn cl-ib" data-act="more" title="${esc(t('more_actions'))}">⋯</button>` : ''}
           </div></td>
         </tr>`).join('')}</tbody>`;
 
@@ -332,6 +528,7 @@
       const id = +b.closest('tr').dataset.id;
       const c = S.clients.find((x) => x.id === id);
       if (b.dataset.act === 'folder') openFolder(id);
+      if (b.dataset.act === 'more') clientMenu(b, c);
       if (b.dataset.act === 'chat') openConversation(c.id);
       if (b.dataset.act === 'edit') clientFormModal(c);
       if (b.dataset.act === 'reset') resetPw(c);
@@ -342,9 +539,37 @@
 
   function renderClientSelectionBar(){
     const el=document.getElementById('clientsSelectionBar'); if(!el)return; const n=S.selectedClients.size; el.hidden=!n; if(!n)return;
-    el.innerHTML=`<span><b>${n}</b> ${esc(t('selected'))}</span><span class="selection-actions">${has('manage_clients')?`<button class="btn danger sm" id="bulkClientDelete">${UI.icon('trash')} ${esc(t('delete_selected'))}</button>`:''}<button class="btn ghost sm" id="clearClientSelection">${esc(t('clear_selection'))}</button></span>`;
+    el.innerHTML=`<span><b>${n}</b> ${esc(t('selected'))}</span><span class="selection-actions">${has('manage_clients')?`<button class="btn primary sm" id="bulkAccountant">${esc(t('set_accountant'))}</button><button class="btn danger sm" id="bulkClientDelete">${UI.icon('trash')} ${esc(t('delete_selected'))}</button>`:''}<button class="btn ghost sm" id="clearClientSelection">${esc(t('clear_selection'))}</button></span>`;
     document.getElementById('clearClientSelection').onclick=()=>{S.selectedClients.clear();renderClients();};
+    const a=document.getElementById('bulkAccountant');if(a)a.onclick=accountantModal;
     const d=document.getElementById('bulkClientDelete');if(d)d.onclick=async()=>{if(!(await UI.confirmBox(`${t('delete_selected')} (${n})`)))return;let ok=0;for(const id of [...S.selectedClients]){try{await UI.api('/admin/clients/'+id,{method:'DELETE'});ok++;}catch(e){UI.errToast(e);}}S.selectedClients.clear();UI.toast(`${ok} ${t('deleted')}`,'ok');await refreshAll();};
+  }
+
+  // Fills a select with the office staff; the accounts list is open to every admin by name only.
+  async function fillAccountantSelect(select, chosen) {
+    const { staff } = await UI.api('/admin/staff', { busy: false });
+    select.innerHTML = `<option value="">${esc(t('no_accountant'))}</option>` + staff.filter((a) => a.active || a.id === chosen).map((a) => `<option value="${a.id}">${esc(cname(a))}</option>`).join('');
+    select.value = chosen || '';
+    select.disabled = false;
+  }
+
+  async function accountantModal() {
+    const ids = [...S.selectedClients];
+    const { box } = UI.openModal(`<h2>${esc(t('set_accountant'))}</h2><p class="sub">${ids.length} ${esc(t('selected'))}</p>
+      <label class="field"><span>${esc(t('accountant'))}</span><select class="input" data-x="who" disabled></select></label>
+      <div class="modal-foot"><button class="btn ghost" data-x="no">${esc(t('cancel'))}</button><button class="btn primary" data-x="ok" disabled>${esc(t('save'))}</button></div>`);
+    const x = (n) => box.querySelector(`[data-x=${n}]`);
+    x('no').onclick = () => UI.closeModal();
+    x('ok').onclick = async () => {
+      try {
+        await UI.api('/admin/client-accountants', { method: 'PUT', body: { client_ids: ids, accountant_id: x('who').value || null } });
+        UI.closeModal();
+        S.selectedClients.clear();
+        UI.toast(t('saved'), 'ok');
+        await refreshAll();
+      } catch (e) { UI.errToast(e); }
+    };
+    try { await fillAccountantSelect(x('who'), null); x('ok').disabled = false; } catch (e) { UI.errToast(e); }
   }
 
   /* -------------------------------- messages ---------------------------------- */
@@ -356,7 +581,7 @@
   function setMessagesBadge(n) {
     const badge = document.getElementById('messagesBadge');
     if (badge) { badge.hidden = !n; badge.textContent = n > 99 ? '99+' : n; }
-    document.title = n ? `(${n}) ${baseTitle}` : baseTitle;
+    window.Notify.setTitle(n ? `(${n}) ${baseTitle}` : baseTitle);
   }
 
   function startMessagePolling() {
@@ -391,7 +616,7 @@
     list.forEach((m) => byClient.set(m.client_id, m));
     byClient.forEach((m) => {
       const who = clientLabel(m), text = m.message.length > 90 ? m.message.slice(0, 90) + '…' : m.message;
-      UI.toast(`${t('new_message_from')} ${who}: ${text}`, 'ok');
+      UI.toast(`${t('new_message_from')} ${who}: ${text}`, 'ok', { own: true });
       if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
         try {
           const n = new Notification(`${t('new_message_from')} ${who}`, { body: text, tag: 'msg-' + m.client_id, icon: '/assets/logo.png' });
@@ -399,20 +624,7 @@
         } catch { /* some browsers only allow notifications from a service worker */ }
       }
     });
-    playChime();
-  }
-
-  function playChime() {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
-      const ctx = playChime.ctx || (playChime.ctx = new Ctx());
-      [880, 1320].forEach((f, i) => {
-        const o = ctx.createOscillator(), g = ctx.createGain(), at = ctx.currentTime + i * 0.14;
-        o.frequency.value = f; o.type = 'sine';
-        g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.18, at + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.25);
-        o.connect(g).connect(ctx.destination); o.start(at); o.stop(at + 0.3);
-      });
-    } catch { /* audio blocked until the page has been clicked once */ }
+    window.Notify.chime();
   }
 
   function updateNotifyButton() {
@@ -524,6 +736,8 @@
         <label class="field"><span>${esc(t('name_ar'))}</span><input class="input" id="fNameAr" dir="rtl" maxlength="80" value="${c ? esc(c.name_ar || '') : ''}"></label>
         <label class="field"><span>${esc(t('email'))}</span><input class="input" id="fEmail" type="email" maxlength="254" value="${c ? esc(c.email) : ''}" required></label>
         <label class="field"><span>${esc(t('phone'))}</span><input class="input" id="fPhone" dir="ltr" maxlength="20" value="${c ? esc(c.phone) : ''}" required placeholder="01xxxxxxxxx"></label>
+        <label class="field"><span>${UI.icon('phone')} ${esc(t('wa_number'))}</span><input class="input" id="fWa" dir="ltr" inputmode="tel" maxlength="20" value="${c ? esc(c.whatsapp || '') : ''}" placeholder="01xxxxxxxxx"><small class="muted wa-hint">${esc(t('wa_hint'))}</small></label>
+        <label class="field"><span>${esc(t('accountant'))}</span><select class="input" id="fAccountant" disabled></select></label>
       </div>
       ${isEdit ? `<label class="check"><input type="checkbox" id="fActive" ${c.active ? 'checked' : ''}> ${esc(t('active'))}</label>`
         : `<label class="field"><span>${esc(t('initial_password'))}</span><input class="input" id="fPw" type="text" minlength="8" maxlength="120" autocomplete="off"></label>
@@ -535,6 +749,8 @@
       </div>`;
     UI.openModal(html);
     const err = document.getElementById('fErr');
+    const accountant = document.getElementById('fAccountant');
+    fillAccountantSelect(accountant, c && c.accountant_id).catch((e) => UI.errToast(e));
     document.getElementById('fCancel').onclick = () => UI.closeModal();
     document.getElementById('fSave').onclick = async () => {
       err.hidden = true;
@@ -543,7 +759,9 @@
         name_ar: document.getElementById('fNameAr').value.trim(),
         email: document.getElementById('fEmail').value.trim(),
         phone: document.getElementById('fPhone').value.trim(),
+        whatsapp: document.getElementById('fWa').value.trim(),
       };
+      if (!accountant.disabled) body.accountant_id = accountant.value || null; // still disabled = the list never loaded
       if (isEdit) body.active = document.getElementById('fActive').checked ? 1 : 0;
       else { const pw = document.getElementById('fPw').value; if (pw) body.password = pw; }
       try {
@@ -551,7 +769,7 @@
         else {
           const r = await UI.api('/admin/clients', { method: 'POST', body });
           UI.closeModal();
-          if (r.used_phone_as_password) infoModal(t('client_created'), `<b>${esc(body.phone.trim())}</b>`);
+          if (r.generated_password) infoModal(t('client_created'), `<b dir="ltr">${esc(r.initial_password)}</b>`);
           else UI.toast(t('saved'), 'ok');
         }
         await refreshAll();
@@ -652,53 +870,135 @@
 
   /* ------------------------------ folder modal -------------------------------- */
   let folderViewGen = 0;
-  async function openFolder(id) {
+  async function openFolder(id, view) {
     try {
       S.folderView = await UI.api('/admin/client-folders/' + id);
-      S.folderFilter = ''; S.folderQ = ''; S.pending = [];
+      S.folderFilter = ''; S.folderQ = ''; S.pending = []; S.pendingTree = []; S.fmView = view || 'files';
       const myGen = ++folderViewGen;
       const entry = renderFolderModal();
       // A modal's own close animation finishes ~160ms after closeModal() is
       // called. If this flow already closed and reopened a fresher folder
       // modal in the meantime (a newer generation), that stale close must not
       // null out the state the newer modal is actively using.
-      if (entry) entry.onClose = () => { if (folderViewGen === myGen) { S.folderView = null; S.pending = []; } };
+      if (entry) entry.onClose = () => { if (folderViewGen === myGen) { S.folderView = null; S.pending = []; S.pendingTree = []; } };
     }
     catch (e) { UI.errToast(e); }
   }
 
   function renderFolderModal() {
     const { client, files, folders } = S.folderView;
+    const initials = String(cname(client) || '?').replace(/[-_]/g, ' ').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
     const html = `
-      <div class="modal-head">
-        <div>
-          <h2>${UI.icon('folder')} ${esc(cname(client))}</h2>
-          <p class="sub">${esc(client.email)} · ${esc(client.phone)}</p>
-        </div>
+      <div class="fm-head">
+        <span class="fm-av">${esc(initials)}</span>
+        <div class="fm-who"><h2>${esc(cname(client))}</h2><p class="sub">${esc(client.email)} · <bdi>${esc(client.phone)}</bdi></p></div>
         <button class="iconbtn" id="fmX">${UI.icon('x')}</button>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><button class="btn ghost sm" id="fmFolderUploadBtn">${UI.icon('folder')} ${esc(t('upload_folder'))}</button><input type="file" id="fmFolderInput" webkitdirectory directory multiple hidden><span class="muted" style="font-size:12px">${esc(t('folder_upload_hint'))}</span></div>
-      <div class="dropzone" id="fmDrop" tabindex="0">
-        <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M12 3 6.5 8.5 7.9 9.9 11 6.8V16h2V6.8l3.1 3.1 1.4-1.4L12 3ZM5 18v3h14v-3h-2v1H7v-1H5Z"/></svg>
-        <p class="dz-big">${esc(t('upload_here'))}</p>
-        <p class="muted">${esc(t('upload_hint'))}</p>
-        <input type="file" id="fmInput" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.txt,.rtf,.odt,.ods,.ppt,.pptx,.zip,.rar,.7z,.jpg,.jpeg,.png,.webp,.gif,.heic,.tif,.tiff">
+      <div class="fm-tabs" role="tablist"><button type="button" class="on" data-fmview="files" role="tab" aria-selected="true">${esc(t('files_tab'))}</button><button type="button" data-fmview="tax" role="tab" aria-selected="false">${esc(t('tax_data'))}</button></div>
+      <div id="fmTax" hidden></div>
+      <div id="fmFilesView">
+      <div class="fm-tools">
+        <button class="btn-send sm" id="fmOpenUpload" type="button">${UI.icon('upload')}<span>${esc(t('upload_files_btn'))}</span></button>
+        <span class="fp-paste" id="fmPasteWrap" hidden><button class="btn ghost" id="fmPaste" type="button"></button><button class="iconbtn" id="fmClipX" type="button" title="${esc(t('fp_clear_clip'))}" aria-label="${esc(t('fp_clear_clip'))}">${UI.icon('x')}</button></span>
+        ${has('manage_folders')?`<button class="btn ghost" id="manageFoldersBtn">${UI.icon('folder')} ${esc(t('folders'))}</button>`:''}
+        ${(has('manage_clients') || has('manage_folders'))?`<button class="btn ghost" id="clientFolderAccessBtn">${UI.icon('eye')} ${esc(t('client_folder_visibility'))}</button>`:''}
+        <div class="search fm-search"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z"/></svg><input id="fmSearch" class="input plain" data-i18n-ph="search_client_files" placeholder="${esc(t('search_client_files'))}" autocomplete="off" value="${esc(S.folderQ)}"></div>
       </div>
-      <ul class="pendlist" id="fmPend"></ul>
-      <div class="grid2" style="align-items:end">
-        <label class="field"><span>${esc(t('destination_folder'))}</span><select class="input" id="fmFolderId"><option value="">${esc(t('root'))}</option>${(S.folderView.folderTree||[]).map(f=>`<option value="${f.id}">${esc(f.name)} · ${Number(f.file_count)||0} ${esc(t('files_count'))}</option>`).join('')}</select></label>
-        <button class="btn primary" id="fmUpload" style="margin-block-end:.95rem" disabled>${UI.icon('upload')} ${esc(t('upload'))}</button>
-      </div>
-      ${has('manage_folders')?`<button class="btn ghost sm" id="manageFoldersBtn" style="margin-bottom:10px">${esc(t('folders'))}</button>`:''}
-      ${(has('manage_clients') || has('manage_folders'))?`<button class="btn ghost sm" id="clientFolderAccessBtn" style="margin:0 0 10px 6px">${esc(t('client_folder_visibility'))}</button>`:''}
-      <div class="search" style="margin-bottom:10px"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z"/></svg><input id="fmSearch" class="input plain" data-i18n-ph="search_client_files" placeholder="${esc(t('search_client_files'))}" autocomplete="off" value="${esc(S.folderQ)}"></div>
-      <div id="fmChips" style="margin-block:4px 8px"></div>
-      <div id="fmBrowser" class="filelist" style="margin-block:8px 10px"></div>
+      <nav class="crumbs" id="fmChips"></nav>
       <div id="folderSelectionBar" class="selection-bar" hidden></div>
-      <table class="tbl" id="fmTbl"></table>
-      <div class="empty" id="fmEmpty" hidden><div class="big"><svg viewBox="0 0 24 24" width="34" height="34"><path fill="currentColor" d="M3 5h6l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 4v10h18V9H3Z"/></svg></div>${esc(t('no_files_client'))}</div>`;
+      <div id="fmBrowser" class="fold-grid"></div>
+      <div class="files-sub" id="fmFilesHead" hidden><h3>${esc(t('files_here'))}</h3></div>
+      <table class="tbl fm-tbl" id="fmTbl"></table>
+      <div class="empty" id="fmEmpty" hidden><div class="big"><svg viewBox="0 0 24 24" width="34" height="34"><path fill="currentColor" d="M3 5h6l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 4v10h18V9H3Z"/></svg></div>${esc(t('no_files_client'))}</div>
+      </div>
+
+      <div class="fm-sheet-wrap" id="fmSheet" hidden>
+        <div class="fm-sheet" role="dialog" aria-modal="true">
+          <div class="fm-sheet-head"><h3>${UI.icon('upload')} ${esc(t('upload_files_btn'))} — ${esc(cname(client))}</h3><button class="iconbtn" id="fmSheetX" type="button">${UI.icon('x')}</button></div>
+          <input type="hidden" id="fmFolderId" value="">
+          <div class="fp-steps"><span class="fp-step" id="fpStep1"><b>1</b>${esc(t('fp_step_place'))}</span><span class="fp-step" id="fpStep2"><b>2</b>${esc(t('fp_step_files'))}</span></div>
+          <div id="fpPick">
+            <div class="fp-nav"><button class="btn ghost sm fp-back" id="fpBack" type="button"><span class="fp-chev back" aria-hidden="true"></span>${esc(t('fp_back'))}</button><nav class="fp-crumbs" id="fpCrumbs" aria-label="${esc(t('destination_folder'))}"></nav></div>
+            <div class="fp-list" id="fpList"></div>
+            <div class="fp-bar"><div class="fp-where"><small>${esc(t('fp_upload_to'))}</small><b id="fpPath"></b></div><button class="btn primary" id="fpChoose" type="button">${UI.icon('upload')} ${esc(t('fp_upload_here'))}</button></div>
+          </div>
+          <div id="fpFiles" hidden>
+          <div class="fp-chosen"><span class="fp-ico">${UI.icon('folder')}</span><div class="fp-where"><small>${esc(t('fp_upload_to'))}</small><b id="fpChosenPath"></b></div><button class="btn ghost sm" id="fpChange" type="button">${esc(t('fp_change'))}</button></div>
+          <div class="dropzone" id="fmDrop" tabindex="0">
+            <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M12 3 6.5 8.5 7.9 9.9 11 6.8V16h2V6.8l3.1 3.1 1.4-1.4L12 3ZM5 18v3h14v-3h-2v1H7v-1H5Z"/></svg>
+            <p class="dz-big">${esc(t('upload_here'))}</p>
+            <p class="muted">${esc(t('upload_hint'))}</p>
+            <input type="file" id="fmInput" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.txt,.rtf,.odt,.ods,.ppt,.pptx,.zip,.rar,.7z,.jpg,.jpeg,.png,.webp,.gif,.heic,.tif,.tiff">
+          </div>
+          <ul class="pendlist" id="fmPend"></ul><p class="inc-warn" id="fmRetHint" hidden>${esc(t('ret_upload_hint'))}</p>
+          <div class="nm-box" id="fmNaming" hidden>
+            <label class="check"><input type="checkbox" id="nmUse" checked> ${esc(t('nm_use'))}</label>
+            <div class="grid2" id="nmParts"><label class="field"><span>${esc(t('nm_doc'))}</span><input class="input" id="nmDoc" maxlength="80"></label><label class="field"><span>${esc(t('nm_period'))}</span><input class="input" id="nmPeriod" maxlength="20" placeholder="11-2026"></label></div>
+            <p class="muted" id="nmPreview"></p>
+          </div>
+          <div class="fm-sheet-foot">
+            <button class="btn ghost" id="fmFolderUploadBtn" type="button" title="${esc(t('folder_upload_hint'))}">${UI.icon('folder')} ${esc(t('upload_folder'))}</button><input type="file" id="fmFolderInput" webkitdirectory directory multiple hidden>
+            <button class="btn primary" id="fmUpload" disabled>${UI.icon('upload')} ${esc(t('upload'))}</button>
+          </div>
+          </div>
+        </div>
+      </div>`;
     const entry = UI.openModal(html, { wide: true });
+    entry.box.classList.add('fm-modal');
     entry.box.querySelector('#fmX').onclick = () => UI.closeModal();
+    const showView = (v) => {
+      entry.box.querySelectorAll('[data-fmview]').forEach((b) => { b.classList.toggle('on', b.dataset.fmview === v); b.setAttribute('aria-selected', String(b.dataset.fmview === v)); });
+      entry.box.querySelector('#fmFilesView').hidden = v !== 'files';
+      const box = entry.box.querySelector('#fmTax'); box.hidden = v !== 'tax';
+      S.fmView = v;
+      if (v === 'tax') window.TaxData.show(box, client.id, () => loadClients().then(renderClients));
+    };
+    entry.box.querySelectorAll('[data-fmview]').forEach((b) => (b.onclick = () => showView(b.dataset.fmview)));
+    if (S.fmView === 'tax') showView('tax');
+    // نافذة الرفع: بتفتح على الفولدر المفتوح حاليًا
+    const sheet = entry.box.querySelector('#fmSheet');
+    // Destination picker: open a folder to see the folders inside it, step by step, then "Upload here".
+    const fpTree = () => S.folderView.folderTree || [];
+    const fpNode = (id) => fpTree().find((x) => String(x.id) === String(id));
+    let fpPath = [];
+    const fpCurrent = () => (fpPath.length ? fpPath[fpPath.length - 1] : null);
+    const fpKids = (id) => fpTree().filter((x) => (x.parent_id == null ? null : Number(x.parent_id)) === (id == null ? null : Number(id)));
+    const fpPathText = () => [t('root')].concat(fpPath.map((id) => (fpNode(id) || {}).name || '')).join(window.I18N.dir === 'rtl' ? ' ‹ ' : ' › ');
+    function fpPathTo(id) { const out = []; let n = fpNode(id); const seen = new Set(); while (n && !seen.has(n.id)) { seen.add(n.id); out.unshift(Number(n.id)); n = n.parent_id == null ? null : fpNode(n.parent_id); } return out; }
+    function fpCount(n) { return n === 1 ? t('fp_one_folder') : n === 2 ? t('fp_two_folders') : `${n} ${t('fp_folders')}`; }
+    function fpRender() {
+      const cur = fpCurrent();
+      document.getElementById('fmFolderId').value = cur == null ? '' : String(cur);
+      const back = document.getElementById('fpBack'); back.disabled = !fpPath.length;
+      const crumbs = [{ id: null, depth: 0, name: t('root') }].concat(fpPath.map((id, i) => ({ id, depth: i + 1, name: (fpNode(id) || {}).name || '' })));
+      document.getElementById('fpCrumbs').innerHTML = crumbs.map((c, i) => `${i ? '<span class="fp-sep" aria-hidden="true"></span>' : ''}<button type="button" class="fp-crumb${i === crumbs.length - 1 ? ' on' : ''}" data-depth="${c.depth}"${i === crumbs.length - 1 ? ' aria-current="location"' : ''}>${esc(c.name)}</button>`).join('');
+      const kids = fpKids(cur);
+      const list = document.getElementById('fpList');
+      list.innerHTML = kids.length ? kids.map((k) => { const sub = fpKids(k.id).length; return `<button type="button" class="fp-row" data-open="${k.id}"><span class="fp-ico">${UI.icon('folder')}</span><span class="fp-txt"><b>${esc(k.name)}</b><small>${sub ? esc(fpCount(sub)) + ' · ' : ''}${Number(k.file_count) || 0} ${esc(t('files_count'))}${k.staff_only ? ' · ' + esc(t('staff_only')) : ''}</small></span><span class="fp-open">${esc(t('fp_open'))}</span><span class="fp-chev" aria-hidden="true"></span></button>`; }).join('')
+        : `<div class="fp-empty">${UI.icon('folder')}<p>${esc(t('fp_no_sub'))}</p><p>${esc(t('fp_no_sub_hint'))}</p></div>`;
+      list.scrollTop = 0;
+      list.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => { fpPath = fpPath.concat(Number(b.dataset.open)); fpRender(); }));
+      document.getElementById('fpCrumbs').querySelectorAll('[data-depth]').forEach((b) => (b.onclick = () => { fpPath = fpPath.slice(0, Number(b.dataset.depth)); fpRender(); }));
+      document.getElementById('fpPath').textContent = fpPathText();
+      document.getElementById('fpChosenPath').textContent = fpPathText();
+    }
+    function fpStep(step) {
+      const pick = step === 'pick';
+      document.getElementById('fpPick').hidden = !pick;
+      document.getElementById('fpFiles').hidden = pick;
+      document.getElementById('fpStep1').classList.toggle('on', pick);
+      document.getElementById('fpStep2').classList.toggle('on', !pick);
+      if (!pick) { suggestNaming(); renderPending(); }
+    }
+    document.getElementById('fpBack').onclick = () => { fpPath = fpPath.slice(0, -1); fpRender(); };
+    document.getElementById('fpChoose').onclick = () => fpStep('files');
+    document.getElementById('fpChange').onclick = () => fpStep('pick');
+    const openSheet = () => { fpPath = S.folderFilter && fpNode(S.folderFilter) ? fpPathTo(S.folderFilter) : []; fpRender(); fpStep('pick'); sheet.hidden = false; };
+    const closeSheet = () => { sheet.hidden = true; };
+    const ob = entry.box.querySelector('#fmOpenUpload'); if (ob) ob.onclick = openSheet;
+    entry.box.querySelector('#fmSheetX').onclick = closeSheet;
+    sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+    let prepFrom = Date.now(); // the work report counts the time from here to pressing upload
 
     let fmSearchDebounce;
     entry.box.querySelector('#fmSearch').addEventListener('input', (e) => {
@@ -711,29 +1011,78 @@
       for (const f of UI.clientCheckFiles(fl)) S.pending.push(f);
       renderPending();
     });
+    window.PasteKit.zone(entry.box.querySelector('#fmDrop'), (files) => S.fmPasteIntoUpload(files, []));
 
     const folderBtn=entry.box.querySelector('#fmFolderUploadBtn'), folderInput=entry.box.querySelector('#fmFolderInput');
     folderBtn.onclick=()=>folderInput.click();
-    folderInput.onchange=async()=>{const picked=[...(folderInput.files||[])];if(!picked.length)return;const baseParent=document.getElementById('fmFolderId').value||'';let done=0;folderBtn.disabled=true;try{for(const f of picked){const fd=new FormData();fd.append('file',f,f.name);fd.append('relative_path',f.webkitRelativePath||f.name);if(baseParent)fd.append('parent_id',baseParent);await UI.api(`/admin/clients/${client.id}/folder-upload`,{method:'POST',body:fd,loadingMessage:`${t('uploading')} ${done+1}/${picked.length}`});done++;}UI.toast(`${done} ${t('uploaded_n')}`,'ok');const d=await UI.api('/admin/client-folders/'+client.id);S.folderView=d;renderFolderTable();await Promise.all([loadStats(),loadClients()]);renderClients();}catch(e){UI.errToast(e);}finally{folderBtn.disabled=false;folderInput.value='';}};
+    folderInput.onchange=async()=>{const picked=[...(folderInput.files||[])];if(!picked.length)return;const baseParent=document.getElementById('fmFolderId').value||'';let done=0;folderBtn.disabled=true;const prepShare=(Date.now()-prepFrom)/picked.length;prepFrom=Date.now();try{for(const f of picked){const fd=new FormData();fd.append('prep_ms',String(Math.round(prepShare)));fd.append('file',f,f.name);fd.append('relative_path',f.webkitRelativePath||f.name);if(baseParent)fd.append('parent_id',baseParent);await UI.api(`/admin/clients/${client.id}/folder-upload`,{method:'POST',body:fd,loadingMessage:`${t('uploading')} ${done+1}/${picked.length}`});done++;}UI.toast(`${done} ${t('uploaded_n')}`,'ok');closeSheet();const d=await UI.api('/admin/client-folders/'+client.id);S.folderView=d;renderFolderTable();await Promise.all([loadStats(),loadClients()]);renderClients();}catch(e){UI.errToast(e);}finally{folderBtn.disabled=false;folderInput.value='';}};
     function renderPending() {
       const ul = document.getElementById('fmPend');
-      ul.innerHTML = S.pending.map((f, i) => `<li><span>${UI.icon('file')}</span><span class="nm">${esc(f.name)}</span><span class="muted">${window.I18N.fmtSize(f.size)}</span><button class="rm" data-i="${i}">✕</button></li>`).join('');
+      ul.innerHTML = S.pending.map((f, i) => window.PasteKit.item(f, i, `${retFolder() ? `<select class="input ret-pick" data-ret="${i}" aria-label="${esc(t('ret_period'))}">${window.Returns.periodOptions(retFolder(), retValue(f))}</select>` : ''}`)).join('');
+      const tops = [...new Set(S.pendingTree.map((x) => x.rel.split('/')[0]))];
+      ul.innerHTML += tops.map((d) => `<li><span>${UI.icon('folder')}</span><span class="nm">${esc(d)}</span><span class="muted">${S.pendingTree.filter((x) => x.rel.split('/')[0] === d).length} ${esc(t('files_count'))}</span><button class="rm" data-dir="${esc(d)}">✕</button></li>`).join('');
       ul.querySelectorAll('[data-i]').forEach((b) => (b.onclick = () => { S.pending.splice(+b.dataset.i, 1); renderPending(); }));
-      document.getElementById('fmUpload').disabled = !S.pending.length;
+      window.PasteKit.wireItems(ul, S.pending, (old, f) => { const i = S.pending.indexOf(old); if (i < 0) return; S.pending[i] = f; if (retChosen.has(old)) retChosen.set(f, retChosen.get(old)); renderPending(); });
+      ul.querySelectorAll('[data-dir]').forEach((b) => (b.onclick = () => { S.pendingTree = S.pendingTree.filter((x) => x.rel.split('/')[0] !== b.dataset.dir); renderPending(); }));
+      ul.querySelectorAll('[data-ret]').forEach((el) => (el.onchange = () => { retChosen.set(S.pending[+el.dataset.ret], { folder: document.getElementById('fmFolderId').value, value: el.value }); retReady(); }));
+      retReady();
+      renderNaming();
     }
+    // A folder of monthly returns asks for the month of each file; the name fills it in when it is clear.
+    const retChosen = new WeakMap();
+    const retFolder = () => window.Returns.folderOf(fpPath.map((id) => (fpNode(id) || {}).name || ''));
+    const retValue = (f) => { const c = retChosen.get(f); return c && c.folder === document.getElementById('fmFolderId').value ? c.value : window.Returns.guess(f.name, retFolder()); };
+    function retReady() {
+      const wait = !!retFolder() && S.pending.some((f) => !retValue(f));
+      document.getElementById('fmRetHint').hidden = !wait;
+      document.getElementById('fmUpload').disabled = wait || (!S.pending.length && !S.pendingTree.length);
+    }
+    // The chosen folder suggests the description and the year; both can be edited.
+    const naming = () => ({ client, doc: document.getElementById('nmDoc').value, period: document.getElementById('nmPeriod').value });
+    function renderNaming() {
+      const use = document.getElementById('nmUse').checked;
+      document.getElementById('fmNaming').hidden = !S.pending.length;
+      document.getElementById('nmParts').hidden = !use;
+      document.getElementById('nmPreview').textContent = use ? S.pending.map((f, i) => window.RegisterKit.uniformName(naming(), f, i, S.pending.length)).join('، ') : '';
+    }
+    function suggestNaming() {
+      const node = (S.folderView.folderTree || []).find((x) => String(x.id) === document.getElementById('fmFolderId').value);
+      const year = node && (String(node.folder_path).match(/(?:^|[^0-9])(20[0-9]{2})(?![0-9])/) || [])[1];
+      const now = window.RegisterKit.today();
+      document.getElementById('nmDoc').value = node ? node.name.replace(/^[0-9]+[.] */, '') : '';
+      document.getElementById('nmPeriod').value = year || (node ? '' : `${now.slice(5, 7)}-${now.slice(0, 4)}`);
+      renderNaming();
+    }
+    ['nmUse', 'nmDoc', 'nmPeriod'].forEach((id) => { document.getElementById(id).oninput = renderNaming; });
+    suggestNaming();
     renderPending();
 
     document.getElementById('fmUpload').onclick = async () => {
-      if (!S.pending.length) return;
+      if (!S.pending.length && !S.pendingTree.length) return;
+      const btn = document.getElementById('fmUpload');
+      if (S.pendingTree.length) {
+        const parent = document.getElementById('fmFolderId').value || '';
+        const tree = S.pendingTree.slice(); const share = (Date.now() - prepFrom) / (tree.length + S.pending.length); let done = 0;
+        btn.disabled = true;
+        try {
+          for (const x of tree) { const fd = new FormData(); fd.append('prep_ms', String(Math.round(share))); fd.append('file', x.file, x.file.name); fd.append('relative_path', x.rel); if (parent) fd.append('parent_id', parent); await UI.api(`/admin/clients/${client.id}/folder-upload`, { method: 'POST', body: fd, loadingMessage: `${t('uploading')} ${done + 1}/${tree.length}` }); done++; S.pendingTree = S.pendingTree.filter((y) => y !== x); }
+          UI.toast(`${done} ${t('uploaded_n')}`, 'ok');
+        } catch (e) { UI.errToast(e); renderPending(); return; }
+        prepFrom = Date.now() - Math.round(share * S.pending.length);
+        if (!S.pending.length) { closeSheet(); prepFrom = Date.now(); renderPending(); S.folderView = await UI.api('/admin/client-folders/' + client.id); renderFolderTable(); await Promise.all([loadStats(), loadClients()]); renderClients(); return; }
+      }
       const fd = new FormData();
-      for (const f of S.pending) fd.append('files', f);
+      fd.append('prep_ms', String(Date.now() - prepFrom));
+      for (const f of (document.getElementById('nmUse').checked ? window.RegisterKit.uniformFiles(naming(), S.pending) : S.pending)) fd.append('files', f);
       const folderId = document.getElementById('fmFolderId').value;
       if (folderId) { const node=(S.folderView.folderTree||[]).find(x=>String(x.id)===String(folderId)); fd.append('folder_id',folderId); if(node) fd.append('folder',node.name); }
-      const btn = document.getElementById('fmUpload');
+      if (retFolder()) fd.append('periods', JSON.stringify(S.pending.map((f) => window.Returns.fromValue(retValue(f)))));
       btn.disabled = true;
       try {
         const r = await UI.api(`/admin/clients/${client.id}/files`, { method: 'POST', body: fd, loadingMessage: t('uploading') });
         UI.toast(`${r.saved} ${t('uploaded_n')}`, 'ok');
+        closeSheet();
+        prepFrom = Date.now();
         S.pending = [];
         document.getElementById('fmPend').innerHTML = '';
         const d = await UI.api('/admin/client-folders/' + client.id);
@@ -745,6 +1094,24 @@
       } catch (e) { UI.errToast(e); btn.disabled = !S.pending.length; }
     };
 
+    // Files or whole folders pasted from the computer (Ctrl+V) go into this upload window.
+    S.fmPasteIntoUpload = async (plain, dirEntries) => {
+      if (sheet.hidden) { fpPath = S.folderFilter && fpNode(S.folderFilter) ? fpPathTo(S.folderFilter) : []; fpRender(); sheet.hidden = false; fpStep('files'); }
+      else if (document.getElementById('fpFiles').hidden) fpStep('files');
+      if (plain.length) S.pending = UI.clientCheckFiles([...S.pending, ...plain]);
+      if (dirEntries.length) {
+        const out = [];
+        const walk = async (entry, prefix) => {
+          if (entry.isFile) { const file = await new Promise((ok, no) => entry.file(ok, no)); out.push({ file, rel: prefix + file.name }); }
+          else if (entry.isDirectory) { const reader = entry.createReader(); for (;;) { const batch = await new Promise((ok, no) => reader.readEntries(ok, no)); if (!batch.length) break; for (const e of batch) await walk(e, prefix + entry.name + '/'); } }
+        };
+        try { for (const d of dirEntries) await walk(d, ''); } catch (e) { UI.toast(t('fp_paste_folder_unsupported'), 'err'); }
+        // Same size and type checks as single files, without the 12-file limit (like "Upload folder").
+        for (const x of out) if (UI.clientCheckFiles([x.file]).length) S.pendingTree.push(x);
+      }
+      renderPending();
+    };
+    renderPasteBtn();
     const mfb=document.getElementById('manageFoldersBtn'); if(mfb) mfb.onclick=()=>folderManagerModal(client.id);
     const cvb=document.getElementById('clientFolderAccessBtn'); if(cvb) cvb.onclick=()=>folderVisibilityModal(client.id);
     renderFolderTable();
@@ -780,10 +1147,11 @@
     try {
       const d=await UI.api('/admin/clients/'+clientId+'/folders'); const folders=d.folders||[]; const roots=folders.filter(f=>!f.parent_id); const children=(id)=>folders.filter(f=>f.parent_id===id);
       const count=(n)=>`<span class="folder-count">${Number(n)||0} ${esc(t('files_count'))}</span>`;
-       const tree=(items,level=0)=>items.map(f=>`<div class="folder-row" draggable="true" data-folder-id="${f.id}" data-folder-parent="${f.parent_id??''}" style="display:flex;align-items:center;gap:8px;padding:8px 0 8px ${level*22}px;border-bottom:1px solid var(--line-soft)"><span class="folder-drag" title="${esc(t('drag_to_reorder'))}" aria-label="${esc(t('drag_to_reorder'))}">⠿</span><span>${UI.icon('folder')}</span><b style="flex:1">${esc(f.name)}</b>${count(f.file_count)}<button class="iconbtn" data-ren="${f.id}" title="${esc(t('rename_folder'))}">${UI.icon('pencil')}</button><button class="iconbtn danger" data-delete="${f.id}" title="${esc(t('remove'))}">${UI.icon('trash')}</button></div>${tree(children(f.id),level+1)}`).join('');
+       const tree=(items,level=0)=>items.map(f=>`<div class="folder-row" draggable="true" data-folder-id="${f.id}" data-folder-parent="${f.parent_id??''}" style="display:flex;align-items:center;gap:8px;padding:8px 0 8px ${level*22}px;border-bottom:1px solid var(--line-soft)"><span class="folder-drag" title="${esc(t('drag_to_reorder'))}" aria-label="${esc(t('drag_to_reorder'))}">⠿</span><span>${UI.icon('folder')}</span><b style="flex:1">${esc(f.name)}</b>${count(f.file_count)}<button class="btn ghost sm" data-staff="${f.id}" title="${esc(t('staff_only_hint'))}">${f.staff_only?UI.icon('lock')+' '+esc(t('staff_only')):esc(t('staff_only_off'))}</button><button class="iconbtn" data-ren="${f.id}" title="${esc(t('rename_folder'))}">${UI.icon('pencil')}</button><button class="iconbtn danger" data-delete="${f.id}" title="${esc(t('remove'))}">${UI.icon('trash')}</button></div>${tree(children(f.id),level+1)}`).join('');
       UI.openModal(`<h2>${esc(t('folders'))}</h2><p class="muted">${esc(t('folder_hint'))}</p><div id="folderTree">${tree(roots)||`<div class="muted">${esc(t('no_folders'))}</div>`}</div><div class="modal-foot"><button class="btn primary" id="newFolderBtn">+ ${esc(t('new_folder'))}</button><button class="btn ghost" id="folderClose">${esc(t('close'))}</button></div>`,{wide:true});
       document.getElementById('folderClose').onclick=()=>UI.closeModal();
-      document.getElementById('newFolderBtn').onclick=async()=>{const opts=`<option value="">${esc(t('root'))}</option>`+folders.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');UI.openModal(`<h2>${esc(t('new_folder'))}</h2><label class="field"><span>${esc(t('name'))}</span><input class="input" id="nfName" maxlength="120"></label><label class="field"><span>${esc(t('inside'))}</span><select class="input" id="nfParent">${opts}</select></label><div class="modal-foot"><button class="btn ghost" id="nfC">${esc(t('cancel'))}</button><button class="btn primary" id="nfS">${esc(t('create'))}</button></div>`);document.getElementById('nfC').onclick=()=>UI.closeModal();document.getElementById('nfS').onclick=async()=>{try{await UI.api('/admin/clients/'+clientId+'/folders',{method:'POST',body:{name:document.getElementById('nfName').value.trim(),parent_id:document.getElementById('nfParent').value||null}});UI.closeAllModals();await openFolder(clientId);}catch(e){UI.errToast(e);}};};
+      document.getElementById('newFolderBtn').onclick=async()=>{const opts=`<option value="">${esc(t('root'))}</option>`+folders.map(f=>`<option value="${f.id}">${esc(f.folder_path)}</option>`).join('');UI.openModal(`<h2>${esc(t('new_folder'))}</h2><label class="field"><span>${esc(t('name'))}</span><input class="input" id="nfName" maxlength="120"></label><label class="field"><span>${esc(t('inside'))}</span><select class="input" id="nfParent">${opts}</select></label><div class="modal-foot"><button class="btn ghost" id="nfC">${esc(t('cancel'))}</button><button class="btn primary" id="nfS">${esc(t('create'))}</button></div>`);document.getElementById('nfC').onclick=()=>UI.closeModal();document.getElementById('nfS').onclick=async()=>{try{await UI.api('/admin/clients/'+clientId+'/folders',{method:'POST',body:{name:document.getElementById('nfName').value.trim(),parent_id:document.getElementById('nfParent').value||null}});UI.closeAllModals();await openFolder(clientId);}catch(e){UI.errToast(e);}};};
+      document.querySelectorAll('[data-staff]').forEach(b=>b.onclick=async()=>{const f=folders.find(x=>x.id===+b.dataset.staff);if(!f)return;try{await UI.api('/admin/folders/'+f.id+'/staff-only',{method:'PUT',body:{staff_only:!f.staff_only}});UI.toast(t('saved'),'ok');UI.closeAllModals();await openFolder(clientId);await folderManagerModal(clientId);}catch(e){UI.errToast(e);}});
       document.querySelectorAll('[data-ren]').forEach(b=>b.onclick=async()=>{const f=folders.find(x=>x.id===+b.dataset.ren);if(!f)return;UI.openModal(`<h2>${esc(t('rename_folder'))}</h2><label class="field"><span>${esc(t('name'))}</span><input class="input" id="rfName" value="${esc(f.name)}"></label><div class="modal-foot"><button class="btn ghost" id="rfC">${esc(t('cancel'))}</button><button class="btn primary" id="rfS">${esc(t('save'))}</button></div>`);document.getElementById('rfC').onclick=()=>UI.closeModal();document.getElementById('rfS').onclick=async()=>{try{await UI.api('/admin/folders/'+f.id,{method:'PUT',body:{name:document.getElementById('rfName').value.trim()}});UI.closeAllModals();await openFolder(clientId);}catch(e){UI.errToast(e);}};});
       document.querySelectorAll('[data-delete]').forEach(b=>b.onclick=async()=>{
         const f=folders.find(x=>x.id===+b.dataset.delete);
@@ -854,34 +1222,38 @@
     // Explorer-style navigation: only root folders appear at the root level.
     // A subfolder is shown only after its parent is opened.
     const roots = children(null);
+    const officeOnly = (f) => { for (let x = f; x; x = x.parent_id ? byId.get(Number(x.parent_id)) : null) if (x.staff_only) return true; return false; };
     const crumbs = [];
     let cursor = current;
     while (cursor) { crumbs.unshift(cursor); cursor = cursor.parent_id ? byId.get(Number(cursor.parent_id)) : null; }
-    chips.innerHTML = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-      <button class="fchip ${!currentId?'active':''}" data-nav-folder="">${UI.icon('folder')} ${esc(t('all'))}</button>
-      ${crumbs.map((c,i)=>`<span class="muted">/</span><button class="fchip ${i===crumbs.length-1?'active':''}" data-nav-folder="${c.id}">${esc(c.name)}</button>`).join('')}
-    </div>`;
-    chips.querySelectorAll('[data-nav-folder]').forEach(b=>b.onclick=()=>{ S.folderFilter=b.dataset.navFolder; renderFolderTable(); });
+    chips.innerHTML = [`<button type="button" class="crumb${!currentId && !searching ? ' on' : ''}" data-nav-folder="">${esc(t('all'))}</button>`]
+      .concat(crumbs.map((c, i) => `<span class="crumb-sep">/</span><button type="button" class="crumb${i === crumbs.length - 1 && !searching ? ' on' : ''}" data-nav-folder="${c.id}">${esc(c.name)}</button>`))
+      .concat(searching ? [`<span class="crumb-sep">/</span><span class="crumb on">${esc(t('search_results'))}</span>`] : []).join('');
+    chips.querySelectorAll('[data-nav-folder]').forEach(b=>b.onclick=()=>{ S.folderFilter=b.dataset.navFolder; S.folderQ=''; const sq=document.getElementById('fmSearch'); if(sq) sq.value=''; renderFolderTable(); });
 
-    const rows = direct.map(f => `
-      <div class="frow selectable-row" style="cursor:default">
-        <input type="checkbox" class="folder-select" data-folder-select="${f.id}" ${S.selectedFolders.has(f.id)?'checked':''}>
-        <button type="button" class="frow-open" data-open-admin-folder="${f.id}" style="flex:1;text-align:start;border:0;background:transparent;cursor:pointer;padding:0;display:flex;align-items:center;gap:10px">
-          <span>${UI.icon('folder')}</span><span style="flex:1"><b>${esc(f.name)}</b><div class="f-meta"><span class="tag blue">${esc(t('folder_type'))}</span> · ${Number(f.file_count)||0} ${esc(t('files_count'))}</div></span><span class="btn ghost sm">${UI.icon('eye')}</span>
-        </button><a class="btn ghost sm" href="/api/admin/folders/${f.id}/download" download title="${esc(t('download'))}">${UI.icon('download')}</a>
-      </div>`).join('');
-    browser.innerHTML = `${rows ? `<div class="selection-inline"><label><input type="checkbox" id="selectAllFolders"> ${esc(t('select_all'))}</label></div>` : ''}${rows}`;
-    const selectAllFolders=document.getElementById('selectAllFolders'); if(selectAllFolders){const ids=direct.map(f=>f.id);selectAllFolders.checked=ids.length>0&&ids.every(id=>S.selectedFolders.has(id));selectAllFolders.indeterminate=ids.some(id=>S.selectedFolders.has(id))&&!selectAllFolders.checked;selectAllFolders.onchange=()=>{ids.forEach(id=>selectAllFolders.checked?S.selectedFolders.add(id):S.selectedFolders.delete(id));renderFolderTable();};}
-    browser.querySelectorAll('.folder-select').forEach(cb=>cb.onchange=()=>{const id=Number(cb.dataset.folderSelect);cb.checked?S.selectedFolders.add(id):S.selectedFolders.delete(id);renderFolderTable();});
-    browser.querySelectorAll('[data-open-admin-folder]').forEach(b=>b.onclick=()=>{ S.folderFilter=String(b.dataset.openAdminFolder); renderFolderTable(); });
-    browser.hidden = !rows;
+    // Files inside a folder and everything under it.
+    const deep = (id) => { const ids = new Set([Number(id)]); let grew = true; while (grew) { grew = false; for (const n of nodes) if (n.parent_id != null && ids.has(Number(n.parent_id)) && !ids.has(Number(n.id))) { ids.add(Number(n.id)); grew = true; } } return files.filter((x) => x.folder_id != null && ids.has(Number(x.folder_id))).length; };
+    const shownFolders = searching ? nodes.filter((f) => UI.searchMatch([f.name], S.folderQ)) : direct;
+    browser.innerHTML = shownFolders.map((f) => { const n = deep(f.id), sel = S.selectedFolders.has(f.id); return `
+      <div class="fold-card${sel ? ' sel' : ''}" data-open-admin-folder="${f.id}" role="button" tabindex="0" title="${esc(searching ? f.folder_path || f.name : f.name)}">
+        <input type="checkbox" class="fold-check folder-select" data-folder-select="${f.id}" ${sel ? 'checked' : ''}>
+        <div class="fold-ic">${UI.icon('folder')}</div>
+        <div class="fold-main"><b>${esc(f.name)}</b><small>${n ? `${n} ${esc(t('folder_files'))}` : esc(t('folder_empty'))}${officeOnly(f) ? ` · ${UI.icon('lock')} ${esc(t('staff_only'))}` : ''}</small></div>
+        <a class="fold-dl" href="/api/admin/folders/${f.id}/download" download title="${esc(t('download'))}">${UI.icon('download')}</a>
+      </div>`; }).join('');
+    browser.querySelectorAll('.folder-select').forEach(cb=>{ cb.onclick=(e)=>e.stopPropagation(); cb.onchange=()=>{const id=Number(cb.dataset.folderSelect);cb.checked?S.selectedFolders.add(id):S.selectedFolders.delete(id);renderFolderTable();}; });
+    browser.querySelectorAll('.fold-dl').forEach(a=>a.onclick=(e)=>e.stopPropagation());
+    browser.querySelectorAll('[data-open-admin-folder]').forEach(b=>{ const go=()=>{ S.folderFilter=String(b.dataset.openAdminFolder); S.folderQ=''; const sq=document.getElementById('fmSearch'); if(sq) sq.value=''; renderFolderTable(); }; b.onclick=go; b.onkeydown=(e)=>{ if(e.key==='Enter') go(); }; });
+    browser.hidden = !shownFolders.length;
+    browser.closest('.modal').classList.toggle('selecting', S.selectedFolders.size > 0);
+    document.getElementById('fmFilesHead').hidden = !directFiles.length;
 
     // Only show files directly inside the current folder. Nested folders are never
     // flattened into the parent or shown beside their parent.
     document.getElementById('fmTbl').innerHTML = fileTableHTML(directFiles, { showClient: false, selectable: true });
-    document.getElementById('fmEmpty').hidden = directFiles.length > 0 || direct.length > 0;
+    document.getElementById('fmEmpty').hidden = directFiles.length > 0 || shownFolders.length > 0;
     wireFolderActions();
-    wireFileSelection(document.getElementById('fmTbl')); renderFolderSelectionBar();
+    wireFileSelection(document.getElementById('fmTbl')); renderFolderSelectionBar(); renderPasteBtn();
   }
 
   function fileTableHTML(rows, { showClient, selectable = false }) {
@@ -902,7 +1274,7 @@
           <td><div class="row-actions">
             ${has('view_files') && UI.isPreviewable(f.mime) ? `<button class="iconbtn" data-act="preview" title="${esc(t('preview'))}">${UI.icon('eye')}</button>` : ''}
             <a class="iconbtn" href="/api/file/${f.id}/download" download title="${esc(t('download'))}">${UI.icon('download')}</a>
-            ${has('view_files') ? `<button class="iconbtn ${f.has_unread_note ? 'note-unread' : ''}" data-act="note" title="${esc(f.has_unread_note ? t('unread_note') : t('note_button'))}">📝</button>` : ''}${has('rename_files') ? `<button class="iconbtn" data-act="rn" title="${esc(t('rename'))}">${UI.icon('pencil')}</button>` : ''}
+            ${has('view_files') ? `<button class="iconbtn ${f.has_unread_note ? 'note-unread' : ''}" data-act="note" title="${esc(f.has_unread_note ? t('unread_note') : t('note_button'))}">${UI.icon('note')}</button>` : ''}${has('rename_files') ? `<button class="iconbtn" data-act="rn" title="${esc(t('rename'))}">${UI.icon('pencil')}</button>` : ''}
             ${has('manage_folders') ? `<button class="iconbtn" data-act="mv" title="${esc(t('move'))}">${UI.icon('move')}</button>` : ''}
             ${has('delete_files') ? `<button class="iconbtn danger" data-act="del" title="${esc(t('remove'))}">${UI.icon('trash')}</button>` : ''}
           </div></td>
@@ -917,14 +1289,15 @@
     el.hidden=!n; if(!n)return;
     const canDelete=(nFiles>0&&has('delete_files'))||(nFolders>0&&has('manage_folders'));
     const canMove=nFiles>0&&has('manage_folders');
-    el.innerHTML=`<span><b>${n}</b> ${esc(t('selected'))}</span><span class="selection-actions">${has('view_files')?`<button class="btn ghost sm" id="bulkFolderDownload">${UI.icon('download')} ${esc(t('download_selected'))}</button>`:''}${canMove?`<button class="btn ghost sm" id="bulkFileMove">${UI.icon('move')} ${esc(t('move_selected'))}</button>`:''}${canDelete?`<button class="btn danger sm" id="bulkFolderDelete">${UI.icon('trash')} ${esc(t('delete_selected'))}</button>`:''}<button class="btn ghost sm" id="clearFolderSelection">${esc(t('clear_selection'))}</button></span>`;
+    el.innerHTML=`<span><b>${n}</b> ${esc(t('selected'))}</span><span class="selection-actions">${has('view_files')?`<button class="btn ghost sm" id="bulkFolderDownload">${UI.icon('download')} ${esc(t('download_selected'))}</button>`:''}${has('view_files')?`<button class="btn ghost sm" id="bulkCopy">${UI.icon('file')} ${esc(t('fp_copy'))}</button>`:''}${canMove?`<button class="btn ghost sm" id="bulkFileMove">${UI.icon('move')} ${esc(t('move_selected'))}</button>`:''}${canDelete?`<button class="btn danger sm" id="bulkFolderDelete">${UI.icon('trash')} ${esc(t('delete_selected'))}</button>`:''}<button class="btn ghost sm" id="clearFolderSelection">${esc(t('clear_selection'))}</button></span>`;
     document.getElementById('clearFolderSelection').onclick=()=>{S.selectedFiles.clear();S.selectedFolders.clear();renderFolderTable();};
     const d=document.getElementById('bulkFolderDownload'); if(d)d.onclick=()=>{
       const p=new URLSearchParams();
       p.set('folder_ids',JSON.stringify([...S.selectedFolders]));
       p.set('file_ids',JSON.stringify([...S.selectedFiles]));
-      location.href='/api/admin/download-selected?'+p.toString();
+      window.Notify.download('/api/admin/download-selected?'+p.toString());
     };
+    const cp=document.getElementById('bulkCopy'); if(cp)cp.onclick=()=>copySelection();
     const mv=document.getElementById('bulkFileMove'); if(mv)mv.onclick=()=>bulkMoveFilesModal();
     const x=document.getElementById('bulkFolderDelete'); if(x)x.onclick=async()=>{
       if(!(await UI.confirmBox(`${t('delete_selected')} (${n})`)))return;
@@ -938,6 +1311,58 @@
       await refreshFolder();
     };
   }
+
+  /* ----------------------- copy & paste inside the portal ----------------------- */
+  // Copy remembers the chosen files and folders; "Paste here" makes copies in the folder that is open,
+  // for this client or any other one. The originals stay where they are.
+  function copySelection(){
+    if(!S.folderView||(!S.selectedFiles.size&&!S.selectedFolders.size))return false;
+    S.clip={client_id:S.folderView.client.id,file_ids:[...S.selectedFiles],folder_ids:[...S.selectedFolders]};
+    S.selectedFiles.clear(); S.selectedFolders.clear();
+    UI.toast(t('fp_copied',{n:S.clip.file_ids.length+S.clip.folder_ids.length}),'ok');
+    renderFolderTable(); return true;
+  }
+  function renderPasteBtn(){
+    const wrap=document.getElementById('fmPasteWrap'); if(!wrap)return;
+    const n=S.clip?S.clip.file_ids.length+S.clip.folder_ids.length:0;
+    wrap.hidden=!n||!has('upload_files'); if(wrap.hidden)return;
+    const b=document.getElementById('fmPaste'); b.innerHTML=`${UI.icon('file')} ${esc(t('fp_paste_here'))} (${n})`; b.onclick=()=>pasteCopies();
+    document.getElementById('fmClipX').onclick=()=>{S.clip=null;renderPasteBtn();};
+  }
+  async function pasteCopies(){
+    if(!S.clip||!S.folderView)return;
+    try{
+      const r=await UI.api('/admin/copy',{method:'POST',body:{file_ids:S.clip.file_ids,folder_ids:S.clip.folder_ids,client_id:S.folderView.client.id,folder_id:S.folderFilter||null},loadingMessage:t('fp_copying')});
+      UI.toast(t('fp_pasted',{files:r.files,folders:r.folders}),'ok');
+      if(r.failed&&r.failed.length)UI.toast(t(r.failed.some(x=>x.error==='copy_into_itself')?'fp_copy_into_itself':'fp_paste_failed',{n:r.failed.length}),'err');
+      await refreshFolder();
+    }catch(e){UI.errToast(e);}
+  }
+  // Ctrl+C / Ctrl+V while a client's files are open.
+  const typing=window.PasteKit.typing;
+  document.addEventListener('copy',(e)=>{
+    if(!S.folderView||!document.querySelector('.fm-modal')||typing(document.activeElement))return;
+    if(String(window.getSelection&&window.getSelection()||''))return;
+    if(copySelection())e.preventDefault();
+  });
+  document.addEventListener('paste',async(e)=>{
+    if(!S.folderView||window.PasteKit.busy||!document.querySelector('.fm-modal'))return;
+    const wraps=document.querySelectorAll('.modal-wrap'); if(!wraps[wraps.length-1].querySelector('.fm-modal'))return; // another window is on top
+    const got=window.PasteKit.read(e.clipboardData), inField=typing(document.activeElement);
+    const files=got.files.length||got.dirs.length||got.unreadable.length;
+    if(!inField&&window.PasteKit.noFile(got)){e.preventDefault();return;}
+    if(inField&&!files)return; // text pasted while typing goes into the field
+    const sheetOpen=document.getElementById('fmSheet')?.hidden===false;
+    if(files||(got.content&&(sheetOpen||!S.clip))){
+      e.preventDefault();
+      if(!has('upload_files'))return;
+      if(got.unreadable.length)UI.toast(t('fp_paste_folder_unsupported'),'err');
+      const add=S.fmPasteIntoUpload, plain=await window.PasteKit.take(got);
+      if((plain.length||got.dirs.length)&&add&&add===S.fmPasteIntoUpload)add(plain,got.dirs);
+      return;
+    }
+    if(S.clip&&has('upload_files')&&!sheetOpen){e.preventDefault();pasteCopies();}
+  });
 
   function bulkMoveFilesModal(){
     const chosen=(S.folderView.files||[]).filter((f)=>S.selectedFiles.has(f.id)).map((f)=>({...f,client_id:S.folderView.client.id}));
@@ -966,7 +1391,7 @@
       const d = await UI.api('/admin/files/' + f.id + '/notes');
       f.has_unread_note = false;
       const render = (notes) => notes.length ? notes.map(n => `<div class="note-card"><div class="note-head"><b>${esc(n.author_name || t('name'))}</b><span class="muted">${esc(window.I18N.fmtDate(n.created_at))}</span></div><div class="note-body">${esc(n.note).replace(/\n/g,'<br>')}</div>${has('delete_notes') ? `<button class="iconbtn danger" data-note-delete="${n.id}" title="${esc(t('delete_note'))}">${UI.icon('trash')}</button>` : ''}</div>`).join('') : `<div class="muted" style="padding:12px 0">${esc(t('no_notes'))}</div>`;
-      UI.openModal(`<h2>📝 ${esc(t('notes'))}</h2><p class="sub">${esc(f.name)}</p><div id="notesList" class="notes-list">${render(d.notes||[])}</div><label class="field"><span>${esc(t('note_button'))}</span><textarea class="input" id="fileNoteInput" rows="4" maxlength="2000" placeholder="${esc(t('note_placeholder'))}"></textarea></label><p class="muted" style="font-size:.85rem">${esc(t('note_permission_hint'))}</p><div class="modal-foot"><button class="btn ghost" id="noteClose">${esc(t('close'))}</button><button class="btn primary" id="noteAdd">${esc(t('add_note'))}</button></div>`,{wide:true});
+      UI.openModal(`<h2>${UI.icon('note')} ${esc(t('notes'))}</h2><p class="sub">${esc(f.name)}</p><div id="notesList" class="notes-list">${render(d.notes||[])}</div><label class="field"><span>${esc(t('note_button'))}</span><textarea class="input" id="fileNoteInput" rows="4" maxlength="2000" placeholder="${esc(t('note_placeholder'))}"></textarea></label><p class="muted" style="font-size:.85rem">${esc(t('note_permission_hint'))}</p><div class="modal-foot"><button class="btn ghost" id="noteClose">${esc(t('close'))}</button><button class="btn primary" id="noteAdd">${esc(t('add_note'))}</button></div>`,{wide:true});
       const list=document.getElementById('notesList');
       list.querySelectorAll('[data-note-delete]').forEach(b=>b.onclick=async()=>{if(!(await UI.confirmBox(t('delete_note_confirm'))))return;try{await UI.api('/admin/files/'+f.id+'/notes/'+b.dataset.noteDelete,{method:'DELETE'});const nd=await UI.api('/admin/files/'+f.id+'/notes');list.innerHTML=render(nd.notes||[]);wireDeletes();if(after)after();}catch(e){UI.errToast(e);}});
       function wireDeletes(){list.querySelectorAll('[data-note-delete]').forEach(b=>b.onclick=async()=>{if(!(await UI.confirmBox(t('delete_note_confirm'))))return;try{await UI.api('/admin/files/'+f.id+'/notes/'+b.dataset.noteDelete,{method:'DELETE'});const nd=await UI.api('/admin/files/'+f.id+'/notes');list.innerHTML=render(nd.notes||[]);wireDeletes();if(after)after();}catch(e){UI.errToast(e);}});}
@@ -1114,14 +1539,14 @@
       <div class="inbox-item" data-id="${f.id}">
         <div class="inbox-ico">${UI.icon('inbox')}</div>
         <div class="inbox-body">
-          <div class="inbox-title">${esc(f.name)} <span class="muted" style="font-weight:400"> · ${esc(window.I18N.fmtSize(f.size))} · ${esc(window.I18N.fmtDate(f.created_at))}</span></div>
+          <div class="inbox-title"><bdi>${esc(f.name)}</bdi> <span class="muted" style="font-weight:400"> · <bdi>${esc(window.I18N.fmtSize(f.size))}</bdi> · ${esc(window.I18N.fmtDate(f.created_at))}</span></div>
           <div class="cell-sub">${esc(t('from'))}: <b>${esc(f.sender_name)}</b> · ${esc(f.sender_email)} · ${esc(f.sender_phone)}</div>
           ${f.note ? `<div class="inbox-note">${esc(f.note)}</div>` : ''}
         </div>
         <div class="inbox-actions">
           ${UI.isPreviewable(f.mime) ? `<button class="iconbtn" data-act="preview" title="${esc(t('preview'))}">${UI.icon('eye')}</button>` : ''}
           <a class="iconbtn" href="/api/file/${f.id}/download" download title="${esc(t('download'))}">${UI.icon('download')}</a>
-          <button class="iconbtn ${f.has_unread_note ? 'note-unread' : ''}" data-act="note" title="${esc(f.has_unread_note ? t('unread_note') : t('note_button'))}">📝</button>
+          <button class="iconbtn ${f.has_unread_note ? 'note-unread' : ''}" data-act="note" title="${esc(f.has_unread_note ? t('unread_note') : t('note_button'))}">${UI.icon('note')}</button>
           <button class="btn sm primary" data-act="save">${esc(t('save_to_folder'))}</button>
           <button class="btn sm danger" data-act="del">${UI.icon('trash')} ${esc(t('discard'))}</button>
         </div>

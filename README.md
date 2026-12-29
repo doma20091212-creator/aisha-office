@@ -42,12 +42,12 @@ npm start
 
 The local server uses port 3000 unless `PORT` is set.
 
-First start creates the admin from `config.json`. The initial password is the configured phone number unless `config.admin.password` is supplied.
+On an empty database the first start creates the owner account and prints a random first password in the log. Set `admin.email` and `admin.phone` in `config.json` before that first start. Never put a password in `config.json`: it is in the repository.
 
 To reset it later:
 
 ```bash
-node scripts/reset-admin.js --password "YourNewPassword"
+node scripts/reset-admin-pg.js --password "YourNewPassword"
 ```
 
 ## Render deployment
@@ -79,3 +79,7 @@ Do **not** commit:
 - old `data/portal.db` files
 
 The old local SQLite database is intentionally no longer used by this version.
+
+## Tax data
+
+Each taxpayer has a tax data page (legal form, activity, registrations, how often they file, last inspected year). The missing documents and returns follow-up pages are worked out from it (`lib/tax-data.js`, `public/js/returns-rules.js`).

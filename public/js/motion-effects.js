@@ -5,7 +5,7 @@
   if (!window.Motion) return;
   const { animate, stagger, press } = window.Motion;
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const EASE_OUT = [0.16, 1, 0.3, 1];
+  const EASE_OUT = [0.22, 1, 0.36, 1];
 
   function ready(fn) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
@@ -17,69 +17,8 @@
     if (!document.body.classList.contains('auth-body')) return;
     if (reduceMotion) return;
 
-    const sideItems = document.querySelectorAll('.auth-side-inner > *');
-    if (sideItems.length) animate(sideItems, { opacity: [0, 1], y: [16, 0] }, { delay: stagger(0.09), duration: 0.6, ease: EASE_OUT });
-
-    const rule = document.querySelector('.auth-rule');
-    if (rule) animate(rule, { scaleX: [0, 1] }, { duration: 0.7, delay: 0.35, ease: EASE_OUT });
-
-    const card = document.querySelector('.auth-form-wrap .auth-card');
-    if (card) animate(card, { opacity: [0, 1], y: [18, 0] }, { duration: 0.6, delay: 0.2, ease: EASE_OUT });
-
-    const side = document.querySelector('.auth-side');
-    const mark = document.querySelector('.auth-side-mark');
-    if (side && mark && !('ontouchstart' in window)) {
-      side.addEventListener('mousemove', (e) => {
-        const r = side.getBoundingClientRect();
-        const x = (e.clientX - r.left) / r.width - 0.5;
-        const y = (e.clientY - r.top) / r.height - 0.5;
-        animate(mark, { x: x * 16, y: y * 16 }, { duration: 0.5, ease: 'easeOut' });
-      });
-      side.addEventListener('mouseleave', () => animate(mark, { x: 0, y: 0 }, { duration: 0.6, ease: EASE_OUT }));
-    }
-  }
-
-  /* ---------------- global press feedback on interactive controls ---------------- */
-  function initPress() {
-    if (reduceMotion || !press) return;
-    const targets = document.querySelectorAll('.btn, .iconbtn, .fchip, .navlink, .seg, .company-switch');
-    targets.forEach((el) => {
-      press(el, () => {
-        animate(el, { scale: 0.965 }, { duration: 0.12, ease: EASE_OUT });
-        return () => {
-          const anim = animate(el, { scale: 1 }, { type: 'spring', stiffness: 480, damping: 26 });
-          // Motion leaves an inline `transform` after finishing; clear it so the
-          // element's own CSS :hover transform (translateY/translateX) still applies.
-          (anim.finished || Promise.resolve()).then(() => { el.style.transform = ''; }).catch(() => {});
-        };
-      });
-    });
-  }
-
-  /* ---------------- sidebar: sliding active-tab pill ---------------- */
-  function initNavPill() {
-    const nav = document.querySelector('.side-nav');
-    if (!nav) return;
-    const pill = document.createElement('div');
-    pill.className = 'nav-pill';
-    nav.prepend(pill);
-
-    function place(link, animated) {
-      if (!link) { pill.style.opacity = 0; return; }
-      const top = link.offsetTop, height = link.offsetHeight;
-      if (animated && !reduceMotion) {
-        animate(pill, { top: top + 'px', height: height + 'px', opacity: 1 }, { type: 'spring', stiffness: 520, damping: 40 });
-      } else {
-        pill.style.top = top + 'px';
-        pill.style.height = height + 'px';
-        pill.style.opacity = 1;
-      }
-    }
-
-    place(nav.querySelector('.navlink.active'), false);
-    const mo = new MutationObserver(() => place(nav.querySelector('.navlink.active'), true));
-    nav.querySelectorAll('.navlink').forEach((el) => mo.observe(el, { attributes: true, attributeFilter: ['class'] }));
-    window.addEventListener('resize', () => place(nav.querySelector('.navlink.active'), false));
+    const items = document.querySelectorAll('.auth-brand, #loginCard > h1, #loginCard .field, #loginCard .btn');
+    if (items.length) animate(items, { opacity: [0, 1], y: [10, 0] }, { delay: stagger(0.05), duration: 0.5, ease: EASE_OUT });
   }
 
   /* ---------------- lists/tables: stagger reveal when content actually changes ---------------- */
@@ -92,6 +31,7 @@
       { sel: '#portfoliosTbl', rows: 'tbody tr' },
       { sel: '#inboxList', rows: '.inbox-item' },
       { sel: '#myFiles', rows: '.frow' },
+      { sel: '#myFolders', rows: '.fold-card' },
       { sel: '#sentList', rows: 'li' },
     ];
     targets.forEach(({ sel, rows }) => {
@@ -107,7 +47,8 @@
         const key = items.length + ':' + el.textContent.length;
         if (key === lastKey) return;
         lastKey = key;
-        animate(items, { opacity: [0, 1], y: [6, 0] }, { delay: stagger(0.015), duration: 0.16, ease: EASE_OUT });
+        animate(items, { opacity: [0, 1], y: [6, 0] }, { delay: stagger(Math.min(0.04, 0.3 / items.length)), duration: 0.35, ease: EASE_OUT })
+          .finished.then(() => items.forEach((x) => { x.style.transform = ''; })).catch(() => {});
       });
       mo.observe(el, { childList: true, subtree: true });
     });
@@ -124,49 +65,21 @@
     });
   }
 
-  /* ---------------- mobile: hamburger-triggered sidebar drawer ---------------- */
-  function initMobileDrawer() {
-    const side = document.getElementById('side');
-    const btn = document.getElementById('mobileMenuBtn');
-    const backdrop = document.getElementById('sideBackdrop');
-    const closeBtn = document.getElementById('sideClose');
-    if (!side || !btn || !backdrop) return;
-
-    const isRtl = () => document.documentElement.dir === 'rtl';
-
-    function open() {
-      side.classList.add('open');
-      backdrop.classList.add('show');
-      if (!reduceMotion) animate(side, { x: [isRtl() ? '100%' : '-100%', '0%'] }, { duration: 0.22, ease: EASE_OUT });
-    }
-    function close() {
-      backdrop.classList.remove('show');
-      if (!side.classList.contains('open')) return;
-      if (reduceMotion) { side.classList.remove('open'); return; }
-      const anim = animate(side, { x: ['0%', isRtl() ? '100%' : '-100%'] }, { duration: 0.22, ease: [0.4, 0, 1, 1] });
-      (anim.finished || Promise.resolve()).then(() => { side.classList.remove('open'); side.style.transform = ''; }).catch(() => {});
-    }
-    btn.addEventListener('click', open);
-    backdrop.addEventListener('click', close);
-    if (closeBtn) closeBtn.addEventListener('click', close);
-    side.querySelectorAll('.navlink').forEach((el) => el.addEventListener('click', close));
-    window.addEventListener('resize', () => { if (window.innerWidth > 880) close(); });
-  }
-
   /* ---------------- figures: count up to the new value instead of jumping ---------------- */
   function initCountUp() {
     if (reduceMotion) return;
-    document.querySelectorAll('#stClients, #stFiles, #stUnread, #stCount').forEach((el) => {
+    document.querySelectorAll('#stClients, #stFiles, #stUnread').forEach((el) => {
       let shown = 0, busy = false;
       const mo = new MutationObserver(() => {
         if (busy) return;
+        const unit = el.textContent.replace(/[0-9]/g, '') === '%' ? '%' : '';
         const target = parseInt(el.textContent.replace(/[^0-9]/g, ''), 10);
         if (!Number.isFinite(target) || target === shown) { shown = Number.isFinite(target) ? target : shown; return; }
         const from = shown; shown = target; busy = true;
         animate(from, target, {
           duration: Math.min(1.1, 0.5 + Math.abs(target - from) * 0.02), ease: EASE_OUT,
-          onUpdate: (v) => { el.textContent = Math.round(v); },
-        }).finished.then(() => { el.textContent = target; busy = false; }, () => { busy = false; });
+          onUpdate: (v) => { el.textContent = Math.round(v) + unit; },
+        }).finished.then(() => { el.textContent = target + unit; busy = false; }, () => { busy = false; });
       });
       mo.observe(el, { childList: true, characterData: true, subtree: true });
     });
@@ -224,21 +137,16 @@
   /* ---------------- client page: sections arrive one after another ---------------- */
   function initClientEntrance() {
     if (reduceMotion || !document.body.classList.contains('client-body')) return;
-    const parts = document.querySelectorAll('.cli-hero, .cli-grid > .card, .cli-main > .card.sec');
+    const parts = document.querySelectorAll('.cli-hello, .cli-cards > *, .cli-main > .card.sec');
     if (!parts.length) return;
-    animate(parts, { opacity: [0, 1], y: [16, 0] }, { delay: stagger(0.09, { startDelay: 0.15 }), duration: 0.7, ease: EASE_OUT })
+    animate(parts, { opacity: [0, 1], y: [12, 0] }, { delay: stagger(0.06), duration: 0.5, ease: EASE_OUT })
       .finished.then(() => parts.forEach((p) => { p.style.transform = ''; })).catch(() => {});
-    const hero = document.querySelector('.cli-hero');
-    if (hero) setTimeout(() => hero.classList.add('sheen'), 650);
   }
 
   ready(() => {
     initAuth();
-    initPress();
-    initNavPill();
     initListReveal();
     initEmptyReveal();
-    initMobileDrawer();
     initCountUp();
     initTabTransitions();
     initMessageMotion();

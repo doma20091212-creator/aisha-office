@@ -1,15 +1,18 @@
 <!doctype html>
-<html lang="en" dir="ltr">
+<html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0A1830">
+<meta name="theme-color" content="#F4F6F9">
 <title>Office panel — Consulting Office</title>
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Inter:wght@400;500;600;700;800&family=Cairo:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300;400;500;600;700&display=swap">
+<script>(function(d){try{d.dataset.mode=localStorage.getItem('aso_mode')==='dark'?'dark':'light'}catch(e){d.dataset.mode='light'}})(document.documentElement)</script>
 <link rel="stylesheet" href="/css/style.css">
+<link rel="stylesheet" href="/css/polish.css">
+<link rel="stylesheet" href="/css/aisha.css">
 </head>
 <body class="app-body">
   <div class="page-loader" id="pageLoader" role="status" aria-live="polite" aria-label="Loading">
@@ -29,65 +32,66 @@
     </div>
   </div>
 
-  <div class="side-backdrop" id="sideBackdrop"></div>
-
-  <aside class="side" id="side">
-    <div class="side-brand">
-      <img src="/assets/logo-white.png" alt="" class="side-logo">
-      <div class="side-name" id="sideName">Consulting Office</div>
-      <div class="side-sub" data-i18n="office_panel_tagline">Accounting, Auditing and Taxation</div>
-      <button class="side-close" id="sideClose" aria-label="Close menu" type="button">&times;</button>
-    </div>
-    <nav class="side-nav">
-      <button class="navlink active" data-tab="clients"><span class="ni"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M3 5h6l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 4v10h18V9H3Z"/></svg></span><span data-i18n="clients">Clients</span></button>
-      <button class="navlink" data-tab="inbox"><span class="ni"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M3 3h18a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 10 3.2 3.2H9l1-1h4l1 1h2.8L21 13V5H3v8Z"/></svg></span><span data-i18n="inbox">Inbox</span><span class="nav-badge" id="inboxBadge" hidden></span></button>
-      <button class="navlink" data-tab="messages" id="messagesNav" hidden><span class="ni"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 1-2Zm0 2v12.2L7.3 16H20V5H4Zm3 3h10v1.6H7V8Zm0 3.4h7V13H7v-1.6Z"/></svg></span><span data-i18n="messages">Messages</span><span class="nav-badge" id="messagesBadge" hidden></span></button>
-      <button class="navlink" data-tab="files"><span class="ni"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M6 2h8l4 4v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 1.5V7h3.5L13 3.5ZM7 12h10v1.6H7V12Zm0 3.4h10V17H7v-1.6Z"/></svg></span><span data-i18n="all_files">All files</span></button>
-      <button class="navlink" data-tab="admins" id="adminsNav"><span class="ni">⚙</span><span data-i18n="admins_permissions">Admins & permissions</span></button>
-      <button class="navlink" data-tab="settings" id="settingsNav"><span class="ni">✦</span><span data-i18n="portal_settings">Portal settings</span></button>
-    </nav>
-    <div class="side-foot">
-      <button class="btn ghost light sm block" id="langBtn"><span id="langBtnText">العربية</span></button>
-    </div>
-  </aside>
-
   <div class="main">
     <header class="topbar">
-      <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Open menu" type="button">
-        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z"/></svg>
-      </button>
-      <div class="top-title">
-        <h1 id="pageTitle" data-i18n="clients">Clients</h1>
-        <p class="muted" id="pageSub"></p>
-      </div>
+      <a class="brand" href="/admin" aria-label="Consulting Office"><span class="logo" aria-hidden="true"></span></a>
+      <nav class="gnav" id="gnav" data-i18n-aria="nav_menu"></nav>
       <div class="top-actions">
-        <div class="live-status" aria-label="Live status"><span class="live-dot"></span><span data-i18n="live">Live</span></div><div class="who"><span class="avatar" id="whoAvatar">A</span><span id="whoName">Admin</span></div>
-        <button class="btn ghost sm" id="pwBtn" data-i18n="change_password">Change password</button>
-        <button class="btn ghost sm" id="logoutBtn" data-i18n="logout">Log out</button>
+        <button class="roundbtn" id="topSearch" type="button" data-i18n-aria="search_clients_full"><svg class="i" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></svg></button>
+        <button class="lang-pill" id="langBtn" type="button" aria-label="Language"><span class="lp-ar">ع</span><span class="lp-en">EN</span><span id="langBtnText" hidden></span></button>
+        <div class="user-menu">
+          <button class="who user-btn light" id="userBtn" type="button" aria-haspopup="true" aria-expanded="false"><span class="avatar" id="whoAvatar">A</span><span id="whoName" hidden></span></button>
+          <div class="user-drop" id="userDrop" hidden>
+            <div class="drop-name" id="sideName"></div>
+            <button type="button" id="pwBtn"><svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></svg><span data-i18n="change_password">Change password</span></button>
+            <button type="button" id="opsNotifyBtn" hidden><svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0" /><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" /></svg><span data-i18n="nt_menu">Finish alerts</span><b class="drop-state" id="opsNotifyState"></b></button>
+            <button type="button" id="modeBtn" role="menuitemcheckbox" aria-checked="false"><svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5Z"/></svg><span data-i18n="look_mode">Dark look</span><b class="mode-dot" aria-hidden="true"></b></button>
+            <button type="button" id="logoutBtn" class="out"><svg class="i" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /></svg><span data-i18n="logout">Log out</span></button>
+          </div>
+        </div>
       </div>
     </header>
+    <div class="pagehead">
+      <div class="top-title"><h1 id="pageTitle" data-i18n="clients">Clients</h1><p class="muted" id="pageSub"></p></div>
+      <nav class="side-nav">
+      <div class="navgroup" data-i18n="nav_g_home">Home</div>
+      <button class="navlink" data-tab="today" id="todayNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg></span><span data-i18n="today_page">Today</span></button>
+      <button class="navlink" data-tab="perf" id="perfNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16" /><path d="M18 17V9" /><path d="M13 17V5" /><path d="M8 17v-3" /></svg></span><span data-i18n="perf_report">Comprehensive report</span></button>
+      <div class="navgroup" data-i18n="nav_g_clients">Clients & files</div>
+      <button class="navlink active" data-tab="clients"><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><path d="M16 3.128a4 4 0 0 1 0 7.744" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><circle cx="9" cy="7" r="4" /></svg></span><span data-i18n="clients">Clients</span></button>
+      <button class="navlink" data-tab="inbox"><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11" /></svg></span><span data-i18n="inbox">Inbox</span><span class="nav-badge" id="inboxBadge" hidden></span></button>
+      <button class="navlink" data-tab="messages" id="messagesNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg></span><span data-i18n="messages">Messages</span><span class="nav-badge" id="messagesBadge" hidden></span></button>
+      <button class="navlink" data-tab="files"><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8" /><path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z" /><path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1" /></svg></span><span data-i18n="all_files">All files</span></button>
+      <div class="navgroup" data-i18n="nav_g_daily">Daily registers</div>
+      <button class="navlink" data-tab="incoming" id="incomingNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M12 18v-6" /><path d="m9 15 3 3 3-3" /></svg></span><span data-i18n="incoming">Incoming register</span></button>
+      <button class="navlink" data-tab="uploads" id="uploadsNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M12 12v6" /><path d="m15 15-3-3-3 3" /></svg></span><span data-i18n="uploads_report">Daily uploads report</span></button>
+      <button class="navlink" data-tab="work" id="workNav"><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></svg></span><span data-i18n="work_report">Daily work report</span></button>
+      <div class="navgroup" data-i18n="nav_g_follow">Follow-up & reports</div>
+      <button class="navlink" data-tab="filereport" id="filereportNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M10 9H8" /><path d="M16 13H8" /><path d="M16 17H8" /></svg></span><span data-i18n="file_report">Client file report</span></button>
+      <button class="navlink" data-tab="missing" id="missingNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="m14.5 12.5-5 5" /><path d="m9.5 12.5 5 5" /></svg></span><span data-i18n="missing_report">Missing documents</span></button>
+      <button class="navlink" data-tab="returns" id="returnsNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4" /><path d="M16 2v4" /><rect width="18" height="18" x="3" y="4" rx="2" /><path d="M3 10h18" /><path d="m9 16 2 2 4-4" /></svg></span><span data-i18n="returns_report">Returns follow-up</span></button>
+      <button class="navlink" data-tab="expiry" id="expiryNav" hidden><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 2v3" /><path d="M17 15.5v1.7l1 .625" /><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935" /><path d="M3 9h9.873" /><path d="M8 2v3" /><circle cx="17" cy="17" r="5" /></svg></span><span data-i18n="expiry_dates">Expiry dates</span><span class="nav-badge" id="expiryBadge" hidden></span></button>
+      <div class="navgroup" data-i18n="nav_g_admin">Administration</div>
+      <button class="navlink" data-tab="admins" id="adminsNav"><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15H6a4 4 0 0 0-4 4v2" /><path d="m14.305 16.53.923-.382" /><path d="m15.228 13.852-.923-.383" /><path d="m16.852 12.228-.383-.923" /><path d="m16.852 17.772-.383.924" /><path d="m19.148 12.228.383-.923" /><path d="m19.53 18.696-.382-.924" /><path d="m20.772 13.852.924-.383" /><path d="m20.772 16.148.924.383" /><circle cx="18" cy="15" r="3" /><circle cx="9" cy="7" r="4" /></svg></span><span data-i18n="admins_permissions">Admins & permissions</span></button>
+      <button class="navlink" data-tab="settings" id="settingsNav"><span class="ni"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" /></svg></span><span data-i18n="portal_settings">Portal settings</span></button>
+    </nav>
+    </div>
 
     <main class="content">
-      <!-- stats -->
-      <section class="stats-row" id="statsRow">
-        <div class="stat"><div class="stat-k" data-i18n="clients">Clients</div><div class="stat-v" id="stClients">0</div></div>
-        <div class="stat"><div class="stat-k" data-i18n="documents">Documents</div><div class="stat-v" id="stFiles">0</div></div>
-        <div class="stat"><div class="stat-k" data-i18n="inbox">Inbox</div><div class="stat-v" id="stUnread">0</div></div>
-        <div class="stat"><div class="stat-k" data-i18n="storage_used">Storage used</div><div class="stat-v" id="stBytes">0</div></div>
-      </section>
-
       <!-- clients tab -->
       <section class="tab" id="tab-clients">
-        <div class="segmented" id="clientViewSeg" role="tablist" hidden>
-          <button type="button" class="seg active" data-view="companies" role="tab" data-i18n="companies_view">Companies</button>
-          <button type="button" class="seg" data-view="portfolios" role="tab" data-i18n="portfolios_view">Multi-company accounts</button>
+        <div class="card cl-tools">
+          <div class="cl-row">
+            <div class="segmented" id="clientViewSeg" role="tablist" hidden>
+              <button type="button" class="seg active" data-view="companies" role="tab" data-i18n="companies_view">Companies</button>
+              <button type="button" class="seg" data-view="portfolios" role="tab" data-i18n="portfolios_view">Multi-company accounts</button>
+            </div>
+            <div class="search cl-search" id="clientSearchBox"><svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></svg><input id="clientSearch" class="input plain" data-i18n-ph="search_clients_full" placeholder="Search by name, phone or email…" autocomplete="off"></div>
+            <div class="toolbar-actions" id="clientActions"><button class="btn ghost" id="folderTemplateBtn" hidden><svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg><span data-i18n="ft_title">Standard folders</span></button><button class="btn-send sm" id="addClientBtn" type="button"><span class="plus">+</span><span data-i18n="new_client">New client</span></button></div>
+          </div>
+          <div class="cl-groups" id="clientGroupsRow"><small class="muted" data-i18n="group_filter_label">Central account:</small><div class="folder-chips" id="clientGroupChips"></div></div>
         </div>
         <div id="companiesPanel">
-        <div class="toolbar">
-          <div class="search"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z"/></svg><input id="clientSearch" class="input plain" data-i18n-ph="search_clients" placeholder="Search clients…" autocomplete="off"></div>
-          <div class="toolbar-actions"><button class="btn primary" id="addClientBtn"><span class="plus">+</span><span data-i18n="new_client">New client</span></button></div>
-        </div>
-        <div class="folder-chips" id="clientGroupChips"></div>
         <div id="clientsSelectionBar" class="selection-bar" hidden></div><div class="card table-card"><table class="tbl" id="clientsTbl"></table><div class="empty" id="clientsEmpty" hidden></div></div>
         </div>
         <div id="portfoliosPanel" hidden>
@@ -123,18 +127,222 @@
       <!-- all files tab -->
       <section class="tab" id="tab-files" hidden>
         <div class="toolbar">
-          <div class="search"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z"/></svg><input id="fileSearch" class="input plain" data-i18n-ph="search_files" placeholder="Search file name, client, folder…" autocomplete="off"></div>
+          <div class="search"><svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></svg><input id="fileSearch" class="input plain" data-i18n-ph="search_files" placeholder="Search file name, client, folder…" autocomplete="off"></div>
           <select class="input plain" id="fileClientFilter" style="min-width:180px"></select>
         </div>
         <div id="filesSelectionBar" class="selection-bar" hidden></div><div class="card table-card"><table class="tbl" id="allFilesTbl"></table><div class="empty" id="filesEmpty" hidden></div></div>
       </section>
 
+      <section class="tab" id="tab-incoming" hidden>
+        <form class="card inc-card inc-noprint" id="incForm">
+          <h2 data-i18n="incoming_add">Record incoming</h2>
+          <label class="field inc-date"><span data-i18n="received_date">Date received</span><input class="input" id="incDate" type="date" required></label>
+          <div id="incRows" class="inc-rows"></div>
+          <datalist id="incNames"></datalist>
+          <button class="btn primary" type="submit" id="incSave" data-i18n="incoming_save">Save entry</button>
+        </form>
+        <form class="card inc-card inc-noprint" id="incFilter">
+          <h2 data-i18n="incoming_report">Incoming report</h2>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="incGroup"></select></label>
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="incQName" list="incNames" maxlength="120" autocomplete="off"></label>
+            <label class="field"><span data-i18n="date_from">From</span><input class="input" id="incFrom" type="date"></label>
+            <label class="field"><span data-i18n="date_to">To</span><input class="input" id="incTo" type="date"></label>
+            <label class="field"><span data-i18n="accountant">Accountant in charge</span><select class="input" id="incAccountant"></select></label>
+            <label class="field"><span data-i18n="inc_document">Document</span><select class="input" id="incDoc"></select></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="incPrint" data-i18n="print_report">Print / PDF</button></div>
+        </form>
+        <div class="inc-print-head"><h2 id="incPrintTitle"></h2><p id="incPrintSub"></p></div>
+        <p class="muted inc-noprint" id="incCount"></p>
+        <div class="card table-card inc-scroll"><table class="tbl" id="incTbl"></table><div class="empty" id="incEmpty" hidden></div></div>
+      </section>
+
+      <section class="tab" id="tab-uploads" hidden>
+        <form class="card inc-card inc-noprint" id="upFilter">
+          <h2 data-i18n="uploads_report">Daily uploads report</h2>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="upGroup"></select></label>
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="upName" list="incNames" maxlength="120" autocomplete="off"></label>
+            <label class="field"><span data-i18n="date_from">From</span><input class="input" id="upFrom" type="date" required></label>
+            <label class="field"><span data-i18n="date_to">To</span><input class="input" id="upTo" type="date" required></label>
+            <label class="field"><span data-i18n="uploaded_by">Uploaded by</span><select class="input" id="upBy"></select></label>
+            <label class="field"><span data-i18n="accountant">Accountant in charge</span><select class="input" id="upAccountant"></select></label>
+            <label class="field"><span data-i18n="up_kind">Type</span><select class="input" id="upKind"></select></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="upToday" data-i18n="today_only">Today</button><button class="btn ghost" type="button" id="upPrint" data-i18n="print_report">Print / PDF</button></div>
+        </form>
+        <div class="inc-print-head"><h2 id="upPrintTitle"></h2><p id="upPrintSub"></p></div>
+        <div class="card table-card up-staff" id="upStaffCard" hidden><h3 data-i18n="staff_summary">Staff summary</h3><table class="tbl" id="upStaffTbl"></table></div>
+        <p class="muted inc-noprint" id="upCount"></p>
+        <div class="card table-card inc-scroll"><table class="tbl" id="upTbl"></table><div class="empty" id="upEmpty" hidden></div></div>
+      </section>
+
+      <section class="tab" id="tab-work" hidden>
+        <form class="card inc-card inc-noprint" id="wrFilter">
+          <h2 data-i18n="work_report">Daily work report</h2>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="date_from">From</span><input class="input" id="wrFrom" type="date" required></label>
+            <label class="field"><span data-i18n="date_to">To</span><input class="input" id="wrTo" type="date" required></label>
+            <label class="field" id="wrStaffField"><span data-i18n="employee">Employee</span><select class="input" id="wrStaff"></select></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="wrToday" data-i18n="today_only">Today</button><button class="btn ghost" type="button" id="wrExcel" data-i18n="export_excel">Excel</button><button class="btn ghost" type="button" id="wrPrint" data-i18n="print_report">Print / PDF</button></div>
+          <p class="muted wr-note" data-i18n="wr_note"></p>
+        </form>
+        <div class="inc-print-head"><h2 data-i18n="work_report">Daily work report</h2><p id="wrPrintSub"></p></div>
+        <div class="card table-card up-staff inc-scroll" id="wrSumCard" hidden><h3 data-i18n="staff_summary">Staff summary</h3><table class="tbl" id="wrSum"></table></div>
+        <p class="muted" id="wrCount"></p>
+        <div class="card table-card inc-scroll"><table class="tbl" id="wrTbl"></table><div class="empty" id="wrEmpty" hidden></div></div>
+      </section>
+
+      <section class="tab" id="tab-perf" hidden>
+        <form class="card inc-card inc-noprint" id="pfFilter">
+          <h2 data-i18n="perf_report">Comprehensive report</h2><p class="muted" data-i18n="pf_hint"></p>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="pf_period">Period</span><select class="input" id="pfPeriod"></select></label>
+            <label class="field"><span data-i18n="pf_end">Up to</span><input class="input" id="pfEnd" type="date" required></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="pfPrint" data-i18n="print_report">Print / PDF</button></div>
+        </form>
+        <div class="inc-print-head"><h2 data-i18n="perf_report">Comprehensive report</h2><p id="pfPrintSub"></p></div>
+        <div id="pfBody" hidden>
+          <div class="pf-cards" id="pfCards"></div>
+          <div class="card table-card pf-block"><h3 id="pfGrade"></h3><table class="tbl" id="pfParts"></table></div>
+          <div class="card table-card pf-block inc-scroll"><table class="tbl" id="pfCompare"></table></div>
+          <div class="card pf-block pf-trend-card"><h3 data-i18n="pf_trend">Score of the last 13 periods</h3><div class="pf-trend" id="pfTrend"></div></div>
+          <div class="card table-card pf-block inc-scroll"><h3 data-i18n="pf_staff">Each employee</h3><table class="tbl" id="pfStaff"></table><p class="muted" id="pfStaffEmpty" data-i18n="pf_none" hidden></p><p class="muted pf-note" id="pfStaffNote"></p></div>
+          <div class="card table-card pf-block inc-scroll"><h3 data-i18n="pf_done">Incoming in this period</h3><table class="tbl" id="pfDone"></table><p class="muted" id="pfDoneEmpty" data-i18n="pf_none" hidden></p></div>
+          <h2 class="pf-head" data-i18n="pf_waiting">Waiting now</h2>
+          <div class="card table-card pf-block inc-scroll" id="pfWaitIncoming"></div>
+          <div class="card table-card pf-block inc-scroll" id="pfWaitInbox"></div>
+          <div class="card table-card pf-block inc-scroll" id="pfWaitMsgs"></div>
+          <div class="card table-card pf-block inc-scroll" id="pfWaitExp"></div>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-today" hidden><div id="todayCards"></div></section>
+
+      <section class="tab" id="tab-filereport" hidden>
+        <form class="card inc-card inc-noprint" id="frFilter">
+          <h2 data-i18n="file_report">Client file report</h2><p class="muted" data-i18n="fr_hint">A report to send to the client: legal documents, tax years, new uploads and what is still needed.</p>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="frGroup"></select></label>
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="frName" list="incNames" data-no-auto="1" maxlength="120" autocomplete="off"></label>
+            <label class="field"><span data-i18n="fr_from">From</span><input class="input" id="frFrom" type="date" required></label>
+            <label class="field"><span data-i18n="fr_to">To</span><input class="input" id="frTo" type="date" required></label>
+            <label class="field"><span data-i18n="fr_mode">Report type</span><select class="input" id="frMode"><option value="official" data-i18n="fr_official">Official — office details, logo and signatures</option><option value="informal" data-i18n="fr_informal">Informal — no office details</option></select></label>
+          </div>
+          <p class="muted" id="frErr" hidden></p>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="frPrint" data-i18n="print_report">Print / PDF</button></div>
+        </form>
+        <div id="frDoc"></div>
+      </section>
+
+      <section class="tab" id="tab-missing" hidden>
+        <div class="segmented inc-noprint" id="missTabs" role="tablist">
+          <button type="button" class="seg active" data-view="legal" role="tab"><span data-i18n="md_tab_legal">Legal documents</span> <i class="md-n" id="missNLegal"></i></button>
+          <button type="button" class="seg" data-view="years" role="tab"><span data-i18n="md_tab_years">Tax years</span> <i class="md-n" id="missNYears"></i></button>
+          <button type="button" class="seg" data-view="print" role="tab" data-i18n="md_tab_print">Printed copy</button>
+          <button type="button" class="seg" data-view="requests" role="tab" data-i18n="req_tab">Requests and late replies</button>
+        </div>
+        <div class="inc-print-head"><h2 id="missPrintTitle"></h2><p id="missPrintSub"></p></div>
+        <form class="card inc-card inc-noprint" id="missFilter">
+          <h2 data-i18n="missing_report">Missing documents</h2><p class="muted" data-i18n="miss_hint"></p>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="missGroup"></select></label>
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="missName" list="incNames" maxlength="120" autocomplete="off"></label>
+            <label class="field" id="missYearBox"><span data-i18n="miss_year">Tax year</span><select class="input" id="missYear"></select></label>
+            <label class="field" id="missItemBox"><span data-i18n="md_h_item">Item</span><select class="input" id="missItem"></select></label>
+            <label class="field" id="missCopyBox"><span data-i18n="md_copy">Copy</span><select class="input" id="missCopy"></select></label>
+            <label class="field"><span data-i18n="miss_show">Show</span><select class="input" id="missShow"></select></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="missPrint">Print / PDF</button></div>
+        </form>
+        <div class="card inc-card inc-noprint ret-problem" id="missProblem" role="status" hidden></div>
+        <p class="muted inc-noprint" id="missCount" role="status"></p>
+        <div id="legalView" class="inc-noprint"></div>
+        <div id="yearsView" class="inc-noprint" hidden></div>
+        <div id="printView" hidden></div>
+        <div id="reqView" hidden>
+          <form class="card inc-card inc-noprint" id="reqFilter">
+            <h2 data-i18n="req_report">Requests for missing documents</h2><p class="muted" data-i18n="req_list_hint"></p>
+            <div class="inc-filters">
+              <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="reqGroup"></select></label>
+              <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="reqName" list="incNames" maxlength="120" autocomplete="off"></label>
+              <label class="field"><span data-i18n="accountant">Accountant in charge</span><select class="input" id="reqAccountant"></select></label>
+              <label class="field"><span data-i18n="miss_show">Show</span><select class="input" id="reqShow"></select></label>
+            </div>
+            <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="reqPrint" data-i18n="print_report">Print / PDF</button></div>
+          </form>
+          <div class="cli-kpis ret-kpis" id="reqKpis"></div>
+          <div class="card table-card inc-scroll"><table class="tbl" id="reqTbl"></table><div class="empty" id="reqEmpty" hidden></div></div>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-returns" hidden>
+        <div class="segmented inc-noprint" id="retKinds" role="tablist">
+          <button type="button" class="seg active" data-kind="vat" role="tab" data-i18n="ret_vat">VAT</button>
+          <button type="button" class="seg" data-kind="payroll" role="tab" data-i18n="ret_payroll">Payroll</button>
+          <button type="button" class="seg" data-kind="ins" role="tab" data-i18n="ret_ins">Social insurance</button>
+        </div>
+        <form class="card inc-card inc-noprint" id="retFilter">
+          <h2 data-i18n="returns_report">Returns follow-up</h2><p class="muted" data-i18n="ret_hint"></p>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="retGroup"></select></label>
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="retName" list="incNames" maxlength="120" autocomplete="off"></label>
+            <label class="field"><span data-i18n="ret_year">Year</span><select class="input" id="retYear"></select></label>
+            <label class="field"><span data-i18n="accountant">Accountant in charge</span><select class="input" id="retAccountant"></select></label>
+            <label class="field"><span data-i18n="miss_show">Show</span><select class="input" id="retShow"></select></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="retPrint" data-i18n="print_report">Print / PDF</button></div>
+        </form>
+        <div class="card inc-card inc-noprint ret-problem" id="retProblem" role="status" hidden></div>
+        <div class="inc-print-head"><h2 id="retPrintTitle"></h2><p id="retPrintSub"></p></div>
+        <div class="cli-kpis ret-kpis" id="retKpis"></div>
+        <div class="card table-card inc-scroll"><table class="tbl" id="retTbl"></table><div class="empty" id="retEmpty" hidden></div></div>
+      </section>
+
+      <section class="tab" id="tab-expiry" hidden>
+        <form class="card inc-card inc-noprint" id="expForm" hidden>
+          <h2 data-i18n="exp_add">Add an expiry date</h2>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><select class="input" id="expClient" required></select></label>
+            <label class="field"><span data-i18n="exp_doc">Document</span><input class="input" id="expDoc" list="expDocs" maxlength="120" autocomplete="off" required></label>
+            <label class="field"><span data-i18n="exp_date">Expires on</span><input class="input" id="expDate" type="date" required></label>
+            <label class="field"><span data-i18n="incoming_notes">Notes</span><input class="input" id="expNotes" maxlength="300"></label>
+          </div>
+          <datalist id="expDocs"></datalist>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="incoming_save">Save</button><button class="btn ghost" type="button" id="expBulk" data-i18n="exp_bulk">Add all documents at once</button></div>
+        </form>
+        <form class="card inc-card inc-noprint" id="expFilter">
+          <h2 data-i18n="expiry_dates">Expiry dates</h2>
+          <div class="inc-filters">
+            <label class="field"><span data-i18n="central_account">Central account</span><select class="input" id="expGroup"></select></label>
+            <label class="field"><span data-i18n="taxpayer_name">Taxpayer name</span><input class="input" id="expName" list="incNames" maxlength="120" autocomplete="off"></label>
+            <label class="field"><span data-i18n="status">Status</span><select class="input" id="expState"></select></label>
+            <label class="field"><span data-i18n="fr_mode">Report type</span><select class="input" id="expMode"><option value="official" data-i18n="fr_official">Official — office details, logo and signatures</option><option value="informal" data-i18n="fr_informal">Informal — no office details</option></select></label>
+          </div>
+          <div class="toolbar-actions"><button class="btn primary" type="submit" data-i18n="show_report">Show report</button><button class="btn ghost" type="button" id="expPrint" data-i18n="print_report">Print / PDF</button></div>
+        </form>
+        <div class="inc-print-head"><h2 id="expPrintTitle"></h2><p id="expPrintSub"></p></div>
+        <div class="card table-card inc-scroll"><table class="tbl" id="expTbl"></table><div class="empty" id="expEmpty" hidden></div></div>
+        <div id="expReport"></div>
+      </section>
+
       <section class="tab" id="tab-admins" hidden>
-        <div class="toolbar"><div><h2 style="margin:0" data-i18n="admins_permissions">Admins & permissions</h2><p class="muted" data-i18n="create_admins_hint">Create admins, choose exactly what they can do, which clients they can see, and when access expires.</p></div><button class="btn primary" id="addAdminBtn" data-i18n="add_admin">+ Add admin</button></div>
+        <div class="toolbar"><div><h2 style="margin:0" data-i18n="admins_permissions">Admins & permissions</h2><p class="muted" data-i18n="create_admins_hint">Create admins, choose exactly what they can do, which clients they can see, and when access expires.</p></div><div class="row-actions"><button class="btn ghost" id="mergeStaffBtn" data-i18n="merge_staff">Merge two accounts</button><button class="btn primary" id="addAdminBtn" data-i18n="add_admin">+ Add admin</button></div></div>
         <div class="card table-card"><table class="tbl" id="adminsTbl"></table><div class="empty" id="adminsEmpty" hidden></div></div>
       </section>
 
+
       <section class="tab" id="tab-settings" hidden>
+      <section class="stats-row cli-kpis" id="statsRow">
+        <div class="stat kpi"><div class="kpi-ic"><svg class="i" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><path d="M16 3.128a4 4 0 0 1 0 7.744" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><circle cx="9" cy="7" r="4" /></svg></div><div><div class="stat-v" id="stClients">0</div><div class="stat-k" data-i18n="clients">Clients</div></div></div>
+        <div class="stat kpi g"><div class="kpi-ic"><svg class="i" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M10 9H8" /><path d="M16 13H8" /><path d="M16 17H8" /></svg></div><div><div class="stat-v" id="stFiles">0</div><div class="stat-k" data-i18n="documents">Documents</div></div></div>
+        <button class="stat kpi y" id="stInboxCard" type="button"><div class="kpi-ic"><svg class="i" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11" /></svg></div><div><div class="stat-v" id="stUnread">0</div><div class="stat-k" data-i18n="inbox">Inbox</div></div><span class="kpi-go" data-i18n="kpi_open">Open</span></button>
+        <div class="stat kpi p"><div class="kpi-ic"><svg class="i" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16h.01" /><path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /><path d="M21.946 12.013H2.054" /><path d="M6 16h.01" /></svg></div><div><div class="stat-v" id="stBytes">0</div><div class="stat-k" data-i18n="storage_used">Storage used</div></div></div>
+      </section>
+
         <div class="card" style="padding:20px" id="brandSettingsCard">
           <h2 data-i18n="portal_settings">Portal settings</h2><p class="muted" data-i18n="settings_hint">These values are editable without changing the code.</p>
           <div class="grid2">
@@ -161,8 +369,24 @@
 
   <script src="/js/vendor/motion.js"></script>
   <script src="/js/i18n.js"></script>
+  <script src="/js/theme.js"></script>
+  <script src="/js/notify.js"></script>
   <script src="/js/common.js"></script>
+  <script src="/js/paste.js"></script>
+  <script src="/js/combo.js"></script>
   <script src="/js/motion-effects.js"></script>
+  <script src="/js/incoming.js"></script>
+  <script src="/js/folder-case.js"></script>
+  <script src="/js/folder-template.js"></script>
+  <script src="/js/returns-rules.js"></script>
+  <script src="/js/tax-data.js"></script>
+  <script src="/js/followup.js"></script>
+  <script src="/js/missing.js"></script>
+  <script src="/js/returns.js"></script>
+  <script src="/js/requests.js"></script>
+  <script src="/js/workreport.js"></script>
+  <script src="/js/perfreport.js"></script>
+  <script src="/js/filereport.js"></script>
   <script src="/js/admin.js"></script>
 </body>
 </html>

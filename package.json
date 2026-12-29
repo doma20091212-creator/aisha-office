@@ -1,8 +1,8 @@
 {
-  "name": "consulting-office",
+  "name": "hamada-portal",
   "version": "1.0.0",
   "private": true,
-  "description": "Client document portal for Consulting Office",
+  "description": "Client document portal for Hamada Ahmed Ali for Accounting & Auditing",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -24,6 +24,7 @@
     "uuid": "^14.0.2"
   },
   "overrides": {
-    "qs": "6.16.0"
+    "qs": "6.17.2",
+    "gaxios": "^7.3.1"
   }
 }
