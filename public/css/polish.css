@@ -21,7 +21,7 @@ html{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 /* controls */
 .btn,.btn-send{border-radius:var(--r-sm);font-weight:500;transition:background-color .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease),transform .15s var(--ease)}
 .btn:not(:disabled):hover,.btn-send:hover,.iconbtn:hover,.navlink:hover,.site-switch:hover{transform:none;filter:none}
-.btn:not(:disabled):active,.btn-send:active,.iconbtn:active,.fchip:active,.look-sw:active{transform:scale(.975)}
+.btn:not(:disabled):active,.btn-send:active,.iconbtn:active,.fchip:active,.look-sw:active{opacity:.85}
 .btn{background:var(--accent-soft);color:var(--accent-ink)}
 .btn.primary,.btn-send{background:var(--accent);color:var(--on-accent);box-shadow:none}
 .btn.primary:not(:disabled):hover,.btn-send:hover{background:color-mix(in srgb,var(--accent) 86%,var(--strong));box-shadow:none}
@@ -70,7 +70,7 @@ html[lang=ar] .lang-pill .lp-ar,html[lang=en] .lang-pill .lp-en,html[lang=ar] .l
 .cli-hero .btn-send{height:48px;padding:0 20px;font-size:15.5px;border-radius:10px;background:var(--folder-front);color:var(--folder-ink)}
 .cli-hero .btn-send:hover{background:color-mix(in srgb,var(--folder-front) 88%,#fff)}
 [data-mode=dark] .cli-hero .btn-send{background:var(--accent);color:var(--on-accent)}
-.btn-send .i{transition:transform .25s var(--ease)}.btn-send:hover .i{transform:translateY(-2px)}
+.btn-send .i{transition:transform .25s var(--ease)}
 .send-badge{border-color:var(--panel);color:#fff;background:#b3362c}
 .cli-head-block .cli-kpis{gap:0;border-top:1px solid rgba(255,255,255,.14)}
 .cli-head-block .kpi{background:none;border:0;border-radius:0;box-shadow:none;padding:20px 32px;gap:12px;color:inherit;align-items:flex-start}
@@ -111,7 +111,7 @@ html[lang=ar] .lang-pill .lp-ar,html[lang=en] .lang-pill .lp-en,html[lang=ar] .l
 [data-mode=dark] .fold-ic{background:#d9d8d4}
 .fold-ic svg{display:none}
 .fold-ic::before{content:'';position:absolute;top:7px;inset-inline:12px 45%;height:2px;border-radius:1px;background:#c5c8ce}
-.fold-card:hover .fold-ic,.fold-card:focus-visible .fold-ic{transform:translateY(-13px)}
+
 .fold-main{position:relative;margin-top:8px;min-height:104px;padding:14px 16px;border-radius:5px 5px 12px 12px;background:var(--folder-front);color:var(--folder-ink);display:flex;flex-direction:column;justify-content:space-between;gap:8px;transform-origin:bottom;transition:transform .32s var(--ease)}
 .fold-card:hover .fold-main{transform:perspective(500px) rotateX(-7deg)}
 .fold-main b{font-size:16px;font-weight:600;line-height:1.45;color:inherit;padding-inline-end:20px}
@@ -137,7 +137,7 @@ html[lang=ar] .lang-pill .lp-ar,html[lang=en] .lang-pill .lp-en,html[lang=ar] .l
 .chat-fab i{background:var(--on-accent);color:var(--accent);font-weight:600;border-radius:6px}
 .chat-msg{background:var(--raised);border:0;font-size:14.5px}.chat-msg.mine{background:var(--accent-soft)}.chat-msg b{font-weight:500}
 .dropzone{border:1.5px dashed color-mix(in srgb,var(--accent) 40%,var(--line));background:var(--raised);color:var(--accent-ink);padding:32px 16px}
-.dropzone svg{margin-inline:auto;transition:transform .3s var(--ease)}.dropzone:hover svg{transform:translateY(-4px)}
+.dropzone svg{margin-inline:auto;transition:transform .3s var(--ease)}
 .dropzone.drag{border-style:solid;border-color:var(--accent);background:var(--accent-soft)}.dropzone.drag svg{transform:translateY(-8px)}
 .dropzone .dz-big{font-weight:600}
 .sentlist li,.pendlist li{border-color:var(--line);background:none}.pendlist li{animation:rowIn .3s var(--ease)}@keyframes rowIn{from{opacity:0;transform:translateY(8px)}}

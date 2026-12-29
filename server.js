@@ -14,7 +14,6 @@ const { db, initDb, nextRef, numberCompletions } = require('./lib/db');
 const { uploadFile, createFolder, renameFolder, moveFile, copyFile, moveFolder, deleteFile, downloadFile, downloadFileBuffer } = require('./lib/drive');
 const { PERMISSIONS, isOwner, hasPermission, hasClientAccess, can, getAdminProfile } = require('./lib/access');
 const { getAuthUrl, getTokens } = require('./lib/google-oauth');
-const StaffMerge = require('./lib/staff-merge');
 const FolderCase = require('./public/js/folder-case');
 const ReturnsRules = require('./public/js/returns-rules');
 const TaxData = require('./lib/tax-data');
@@ -1218,46 +1217,6 @@ app.post('/api/admin/admins', requireAdmin, async (req, res) => {
   const r=await db.run(`INSERT INTO users(role,name,name_ar,email,phone,password_hash,must_change,active,is_owner) VALUES('admin',$1,$2,$3,$4,$5,1,1,0) RETURNING id`,[name,name_ar,email,phone,bcrypt.hashSync(pw,10)]);
   const id=r.rows[0].id; await audit(req,'admin_created','user',id,{name,email});
   res.json({ok:true,id,initial_password:pw});
-});
-
-// Two accounts for the same employee: merge one into the other (owner only). Nothing is deleted;
-// every merge can be undone from the list.
-app.get('/api/admin/admins/merge-preview', requireAdmin, async (req, res) => {
-  if (!(await isOwner(db, req.user.id))) return res.status(403).json({ error: 'owner_only' });
-  const keep = parseInt(req.query.keep, 10), from = parseInt(req.query.from, 10);
-  if (!keep || !from) return res.status(400).json({ error: 'invalid_data' });
-  const r = await StaffMerge.preview(db, keep, from);
-  if (r.error) return res.status(400).json({ error: r.error });
-  res.json(r);
-});
-
-app.post('/api/admin/admins/merge', requireAdmin, async (req, res) => {
-  if (!(await isOwner(db, req.user.id))) return res.status(403).json({ error: 'owner_only' });
-  const b = req.body || {};
-  const keep = parseInt(b.keep, 10), from = parseInt(b.from, 10), name = U.sanitizeName(b.name || '', 120);
-  if (!keep || !from || !name) return res.status(400).json({ error: 'invalid_data' });
-  try {
-    const r = await StaffMerge.merge(db, keep, from, { name, password_from: b.password_from, perms_from: b.perms_from, login_from: b.login_from }, req.user.id);
-    if (r.error) return res.status(400).json({ error: r.error });
-    await audit(req, 'admins_merged', 'user', keep, { from, merge_id: r.merge_id, moved_rows: r.moved_rows });
-    res.json(r);
-  } catch (e) { console.error('[staff-merge]', e.message); res.status(500).json({ error: 'server_error' }); }
-});
-
-app.get('/api/admin/admins/merges', requireAdmin, async (req, res) => {
-  if (!(await isOwner(db, req.user.id))) return res.status(403).json({ error: 'owner_only' });
-  res.json({ merges: await StaffMerge.list(db) });
-});
-
-app.post('/api/admin/admins/merges/:id/undo', requireAdmin, async (req, res) => {
-  if (!(await isOwner(db, req.user.id))) return res.status(403).json({ error: 'owner_only' });
-  const id = parseInt(req.params.id, 10);
-  try {
-    const r = await StaffMerge.undo(db, id, req.user.id);
-    if (r.error) return res.status(400).json({ error: r.error });
-    await audit(req, 'admins_merge_undone', 'user', null, { merge_id: id });
-    res.json(r);
-  } catch (e) { console.error('[staff-merge]', e.message); res.status(500).json({ error: 'server_error' }); }
 });
 
 app.put('/api/admin/admins/:id', requireAdmin, async (req,res)=>{

@@ -43,7 +43,7 @@
     setupUserMenu();
     const inboxCard = document.getElementById('stInboxCard'); if (inboxCard) inboxCard.onclick = () => setTab('inbox');
     document.getElementById('folderTemplateBtn').onclick = () => window.FolderTemplate.open(S.clients);
-    const addAdmin = document.getElementById('addAdminBtn'); if (addAdmin) addAdmin.onclick = () => adminFormModal(null); const mergeStaff = document.getElementById('mergeStaffBtn'); if (mergeStaff) mergeStaff.onclick = () => mergeStaffModal();
+    const addAdmin = document.getElementById('addAdminBtn'); if (addAdmin) addAdmin.onclick = () => adminFormModal(null);
     const saveSettings = document.getElementById('saveSettingsBtn'); if (saveSettings) saveSettings.onclick = saveSettingsForm;
     document.querySelectorAll('#clientViewSeg [data-view]').forEach((b) => (b.onclick = () => setClientView(b.dataset.view)));
     const addPortfolio = document.getElementById('addPortfolioBtn'); if (addPortfolio) addPortfolio.onclick = () => portfolioFormModal(null);
@@ -203,55 +203,6 @@
   function adminFormModal(a){
     const edit=!!a; UI.openModal(`<h2>${edit?t('edit_admin'):t('add_admin')}</h2><div class="grid2"><label class="field"><span>${esc(t('name'))}</span><input class="input" id="afName" maxlength="120" value="${edit?esc(a.name):''}"></label><label class="field"><span>${esc(t('arabic_name'))}</span><input class="input" id="afAr" dir="rtl" maxlength="120" value="${edit?esc(a.name_ar||''):''}"></label><label class="field"><span>${esc(t('email'))}</span><input class="input" id="afEmail" type="email" value="${edit?esc(a.email):''}"></label><label class="field"><span>${esc(t('phone'))}</span><input class="input" id="afPhone" value="${edit?esc(a.phone):''}"></label>${edit?`<label class="check"><input id="afActive" type="checkbox" ${a.active?'checked':''}> ${esc(t('active_status'))}</label>`:''}<label class="field"><span>${esc(edit?t('new_password_optional'):t('initial_password_optional'))}</span><input class="input" id="afPw" type="password" minlength="8"></label></div><div class="modal-foot"><button class="btn ghost" id="afCancel">${esc(t('cancel'))}</button><button class="btn primary" id="afSave">${esc(t('save'))}</button></div>`);
     document.getElementById('afCancel').onclick=()=>UI.closeModal(); document.getElementById('afSave').onclick=async()=>{const body={name:afName.value.trim(),name_ar:afAr.value.trim(),email:afEmail.value.trim(),phone:afPhone.value.trim()};const pw=afPw.value.trim();if(pw)body.password=pw;if(edit)body.active=afActive.checked?1:0;try{const r=await UI.api(edit?'/admin/admins/'+a.id:'/admin/admins',{method:edit?'PUT':'POST',body});UI.closeModal();UI.toast(edit?t('saved'):`${t('admin_created')}${r.initial_password}`,'ok');loadAdmins().then(renderAdmins);}catch(e){UI.errToast(e);}};
-  }
-
-  // دمج حسابين لنفس الموظف: الحساب الأساسي بيفضل، والتاني شغله كله بيتنقل له ويتقفل (مش بيتمسح).
-  async function mergeStaffModal(){
-    let merges=[]; try { merges=(await UI.api('/admin/admins/merges')).merges||[]; } catch(e){ return UI.errToast(e); }
-    const staff=S.admins.filter(a=>!a.is_owner);
-    const label=a=>`${a.name_ar||a.name} — ${a.email}${a.active?'':' ('+t('disabled_status')+')'}`;
-    const opts=sel=>`<option value="">—</option>`+staff.map(a=>`<option value="${a.id}" ${sel===a.id?'selected':''}>${esc(label(a))}</option>`).join('');
-    const hist=merges.length?`<h3 style="margin-top:18px">${esc(t('mg_history'))}</h3><div class="table-card"><table class="tbl"><thead><tr><th>${esc(t('date'))}</th><th>${esc(t('mg_kept'))}</th><th>${esc(t('mg_merged'))}</th><th>${esc(t('mg_moved'))}</th><th></th></tr></thead><tbody>${merges.map(m=>{const n=Object.values(m.moved||{}).reduce((a,b)=>a+b,0);return `<tr><td class="cell-sub">${esc(window.I18N.fmtDate(m.merged_at))}</td><td>${esc(m.keep_name||'')}<div class="cell-sub">${esc(m.keep_email||'')}</div></td><td>${esc(m.from_old_name||'')}</td><td>${n}</td><td>${m.undone_at?`<span class="tag">${esc(t('mg_undone'))}</span>`:`<button class="btn ghost sm" data-undo="${m.id}">${esc(t('mg_undo'))}</button>`}</td></tr>`;}).join('')}</tbody></table></div>`:'';
-    UI.openModal(`<h2>${esc(t('merge_staff'))}</h2><p class="sub">${esc(t('mg_hint'))}</p><div class="grid2"><label class="field"><span>${esc(t('mg_keep_pick'))}</span><select class="input" id="mgKeep">${opts()}</select></label><label class="field"><span>${esc(t('mg_from_pick'))}</span><select class="input" id="mgFrom">${opts()}</select></label></div><div id="mgBody"></div>${hist}<div class="modal-foot"><button class="btn ghost" id="mgCancel">${esc(t('cancel'))}</button><button class="btn primary" id="mgGo" disabled>${esc(t('mg_do'))}</button></div>`,{wide:true});
-    const keepSel=document.getElementById('mgKeep'), fromSel=document.getElementById('mgFrom'), body=document.getElementById('mgBody'), go=document.getElementById('mgGo');
-    document.getElementById('mgCancel').onclick=()=>UI.closeModal();
-    document.querySelectorAll('[data-undo]').forEach(b=>b.onclick=async()=>{
-      if(!(await UI.confirmBox(t('mg_undo_confirm'),false)))return;
-      try{ await UI.api('/admin/admins/merges/'+b.dataset.undo+'/undo',{method:'POST',body:{}}); UI.closeModal(); UI.toast(t('mg_undo_done'),'ok'); loadAdmins().then(renderAdmins); }catch(e){UI.errToast(e);}
-    });
-    let P=null;
-    const radio=(name,items,cur)=>`<div class="row-actions" style="flex-wrap:wrap;justify-content:flex-start">${items.map(([v,l])=>`<label class="check"><input type="radio" name="${name}" value="${v}" ${cur===v?'checked':''}> ${esc(l)}</label>`).join('')}</div>`;
-    const val=name=>(document.querySelector(`input[name="${name}"]:checked`)||{}).value;
-    const refresh=()=>{ go.disabled=!(P && document.getElementById('mgName')?.value.trim() && val('mgPw') && val('mgPerm') && val('mgLogin')); };
-    async function load(){
-      P=null; body.innerHTML=''; refresh();
-      const k=+keepSel.value, f=+fromSel.value; if(!k||!f)return;
-      if(k===f){ body.innerHTML=`<p class="sub" style="color:var(--bad);font-weight:600">${esc(t('err_same_account'))}</p>`; return; }
-      try{ P=await UI.api(`/admin/admins/merge-preview?keep=${k}&from=${f}`); }catch(e){ return UI.errToast(e); }
-      const K=P.keep, F=P.from, nm=a=>a.name_ar||a.name;
-      const rows=['uploads','actions','messages','notes','incoming','expiries','clients_in_charge','active_days','permissions','client_access'].map(x=>`<tr><td>${esc(t('mg_c_'+x))}</td><td>${K.counts[x]}</td><td>${F.counts[x]}</td></tr>`).join('');
-      body.innerHTML=`<div class="table-card"><table class="tbl"><thead><tr><th></th><th>${esc(t('mg_kept'))}: ${esc(nm(K))}</th><th>${esc(t('mg_merged'))}: ${esc(nm(F))}</th></tr></thead><tbody>
-        <tr><td>${esc(t('contact'))}</td><td>${esc(K.email)}<div class="cell-sub">${esc(K.phone)}</div></td><td>${esc(F.email)}<div class="cell-sub">${esc(F.phone)}</div></td></tr>
-        <tr><td>${esc(t('permissions'))}</td><td>${K.permissions.map(p=>`<span class="tag blue" style="margin:2px">${esc(t(p))}</span>`).join('')||'—'}</td><td>${F.permissions.map(p=>`<span class="tag blue" style="margin:2px">${esc(t(p))}</span>`).join('')||'—'}</td></tr>
-        ${rows}</tbody></table></div>
-        <label class="field" style="margin-top:12px"><span>${esc(t('mg_name'))}</span><input class="input" id="mgName" maxlength="120" value="${esc(nm(K))}"></label>
-        <div class="field"><span>${esc(t('mg_pw'))}</span>${radio('mgPw',[['keep',`${t('mg_from_account')} ${nm(K)}`],['from',`${t('mg_from_account')} ${nm(F)}`]],'keep')}</div>
-        <div class="field"><span>${esc(t('mg_perm'))}</span>${radio('mgPerm',[['keep',`${t('mg_from_account')} ${nm(K)}`],['both',t('mg_perm_both')]],'keep')}</div>
-        <div class="field"><span>${esc(t('mg_login'))}</span>${radio('mgLogin',[['keep',`${K.email} / ${K.phone}`],['from',`${F.email} / ${F.phone}`]],'keep')}</div>
-        <p class="sub">${esc(t('mg_after'))}</p>`;
-      body.querySelectorAll('input').forEach(i=>{i.oninput=refresh;i.onchange=refresh;});
-      refresh();
-    }
-    keepSel.onchange=load; fromSel.onchange=load;
-    go.onclick=async()=>{
-      if(!P)return; const name=document.getElementById('mgName').value.trim();
-      if(!(await UI.confirmBox(`${t('mg_confirm')} «${P.from.name_ar||P.from.name}» → «${name}»`,false)))return;
-      go.disabled=true;
-      try{
-        const r=await UI.api('/admin/admins/merge',{method:'POST',body:{keep:P.keep.id,from:P.from.id,name,password_from:val('mgPw'),perms_from:val('mgPerm'),login_from:val('mgLogin')}});
-        UI.closeModal(); UI.toast(`${t('mg_done')} (${r.moved_rows})`,'ok'); loadAdmins().then(renderAdmins);
-      }catch(e){ go.disabled=false; UI.errToast(e); }
-    };
   }
 
   function permissionModal(a){
